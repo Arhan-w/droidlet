@@ -564,7 +564,6 @@ R58N123ABC\toffline transport_id:2
         cfg.headless = true;
         cfg.gpu = GpuMode::Software;
         let args = build_emulator_args(&cfg, "lite");
-        assert!(args.contains(&"-no-boot-anim".to_string()));
         assert!(args.contains(&"-no-window".to_string()));
         assert!(args.contains(&"swiftshader_indirect".to_string()));
         assert!(args.contains(&"512".to_string()));

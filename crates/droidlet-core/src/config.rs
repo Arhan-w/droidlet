@@ -129,7 +129,7 @@ impl InstanceConfig {
             base_image: None,
             headless: false,
             enable_zram: true,
-            boot_animation: false,
+            boot_animation: true,
             camera_front: "emulated".to_string(),
             camera_back: "webcam0".to_string(),
             audio: true,
