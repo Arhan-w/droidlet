@@ -15,6 +15,7 @@ use droidlet_core::instance::{
     clone_instance, create_instance, list_instances, list_snapshots, load_instance,
     next_available_adb_port, remove_instance, restore_snapshot, save_snapshot, update_config_key,
 };
+use droidlet_core::media;
 use droidlet_core::vmm;
 use droidlet_core::{data_dir, format_bytes, Error};
 use std::env;
@@ -44,6 +45,9 @@ fn main() -> ExitCode {
         "snapshot" | "snap" => cmd_snapshot(&args[1..]),
         "remove" | "rm" | "delete" => cmd_remove(&args[1..]),
         "start" | "run" => cmd_start(&args[1..]),
+        "avds" => cmd_avds(&args[1..]),
+        "cameras" | "hardware" => cmd_cameras(&args[1..]),
+        "emu" => cmd_emu(&args[1..]),
         "devices" => cmd_devices(&args[1..]),
         "apk" => cmd_apk(&args[1..]),
         "screencap" => cmd_screencap(&args[1..]),
@@ -516,16 +520,22 @@ fn cmd_start(args: &[String]) -> droidlet_core::Result<()> {
     let sdk = adb::discover_sdk();
     let hv = hypervisor::probe();
 
-    if let (Some(emulator_bin), Some(avd_name)) = (&sdk.emulator, &avd) {
+    // Backend 1: Android SDK emulator — auto-selects explicit --avd, matching name, or first AVD!
+    let chosen_avd = avd
+        .clone()
+        .or_else(|| sdk.avds.iter().find(|a| a.eq_ignore_ascii_case(&inst.config.name)).cloned())
+        .or_else(|| sdk.avds.first().cloned());
+
+    if let (Some(emulator_bin), Some(avd_name)) = (&sdk.emulator, &chosen_avd) {
         let cmd_args = adb::build_emulator_args(&inst.config, avd_name);
-        println!("Launch command: {} {}", emulator_bin.display(), cmd_args.join(" "));
+        println!("Launching Android AVD '{avd_name}' (camera_back={}, camera_front={}, audio={}):",
+            inst.config.camera_back, inst.config.camera_front, inst.config.audio);
+        println!("  {} {}", emulator_bin.display(), cmd_args.join(" "));
         if dry_run {
             return Ok(());
         }
-        let status = Command::new(emulator_bin).args(&cmd_args).status()?;
-        if !status.success() {
-            return Err(Error::Hypervisor(format!("emulator exited with {status}")));
-        }
+        let pid = adb::start_avd_detached(&sdk, &inst.config, avd_name)?;
+        println!("Started Android Emulator window (PID {pid}) on adb port {}.", inst.config.adb_port);
         return Ok(());
     }
 
@@ -542,20 +552,118 @@ fn cmd_start(args: &[String]) -> droidlet_core::Result<()> {
         return Ok(());
     }
 
+    let hw = media::discover_hardware();
     println!(
-        "Instance '{}' is configured ({} MiB RAM, {} vCPU, sparse disk ready).",
-        inst.config.name, inst.config.ram_mb, inst.config.cpus
+        "Instance '{}' is ready ({} MiB RAM, {} vCPU, camera_back={}, audio={}),",
+        inst.config.name, inst.config.ram_mb, inst.config.cpus, inst.config.camera_back, inst.config.audio
     );
-    println!("Hypervisor: {} [{}]", hv.kind, if hv.available { "READY" } else { "INACTIVE" });
-    if let Some(rem) = hv.remediation {
-        println!("  Fix: {rem}");
+    println!("but NO Android emulator / AVD is installed yet to open an Android window.");
+    println!("  Hypervisor : {} [{}]", hv.kind, if hv.available { "READY" } else { "INACTIVE" });
+    println!("  Webcams    : {}", hw.cameras.len());
+    println!("  AVDs found : {}", sdk.avds.len());
+    println!("  Emulator   : {}", if sdk.emulator.is_some() { "installed" } else { "NOT installed" });
+    println!("\nInstall the lightweight Android emulator + AOSP image (on D: if C: is full):");
+    println!("  sdkmanager --sdk_root=D:\\Android\\Sdk \"emulator\" \"system-images;android-34;default;x86_64\"");
+    println!("  avdmanager create avd -n droidlet-lite -k \"system-images;android-34;default;x86_64\" --device pixel_4");
+    Ok(())
+}
+
+fn cmd_avds(args: &[String]) -> droidlet_core::Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let sdk = adb::discover_sdk();
+    if json {
+        let list = sdk
+            .avds
+            .iter()
+            .map(|a| format!("\"{a}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "{{\"emulator_installed\":{},\"sdk_root\":{},\"avds\":[{list}]}}",
+            sdk.emulator.is_some(),
+            sdk.sdk_root
+                .as_ref()
+                .map(|p| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\")))
+                .unwrap_or_else(|| "null".into())
+        );
+        return Ok(());
     }
-    println!("\nAvailable boot paths:");
-    println!("  1. Android SDK AVD : droidlet start {} --avd <your_avd_name>", inst.config.name);
-    println!("  2. QEMU raw image  : install qemu-system-x86_64 and set base_image");
-    println!("  3. Linux bzImage   : droidlet vm-boot <kernel.bzImage>");
-    println!("  4. WHPX self-test  : droidlet vm-selftest");
-    println!("  5. Physical device : droidlet devices / apk install / screencap");
+    println!(
+        "Emulator : {}",
+        sdk.emulator
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed".into())
+    );
+    if sdk.avds.is_empty() {
+        println!("AVDs     : none found");
+    } else {
+        println!("AVDs ({}):", sdk.avds.len());
+        for a in &sdk.avds {
+            println!("  - {a}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_cameras(args: &[String]) -> droidlet_core::Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let hw = media::discover_hardware();
+    if json {
+        println!("{}", hw.to_json());
+        return Ok(());
+    }
+    println!("PC Webcams ({}):", hw.cameras.len());
+    if hw.cameras.is_empty() {
+        println!("  (none detected — use camera_back=emulated or virtualscene)");
+    } else {
+        for c in &hw.cameras {
+            println!("  {:<10} {} [{}]", c.id, c.name, c.status);
+        }
+    }
+    println!("Audio / Mic ({}):", hw.audio.len());
+    for a in &hw.audio {
+        println!("  {:<10} {} [{}]", a.id, a.name, a.status);
+    }
+    Ok(())
+}
+
+fn cmd_emu(args: &[String]) -> droidlet_core::Result<()> {
+    let (serial, rest) = split_serial(args);
+    let Some(cmd) = rest.first().map(String::as_str) else {
+        return Err(Error::InvalidInput(
+            "usage: droidlet emu [-s <serial>] <rotate|gps <lat> <lon>|battery <0-100>|network <speed>|kill>"
+                .into(),
+        ));
+    };
+    let sdk = adb::discover_sdk();
+    let out = match cmd {
+        "rotate" => adb::emu_control(&sdk, serial, &["rotate"])?,
+        "kill" => adb::emu_control(&sdk, serial, &["kill"])?,
+        "gps" => {
+            if rest.len() < 3 {
+                return Err(Error::InvalidInput("usage: droidlet emu gps <lat> <lon>".into()));
+            }
+            // Note: Android `emu geo fix` takes <longitude> <latitude>.
+            adb::emu_control(&sdk, serial, &["geo", "fix", &rest[2], &rest[1]])?
+        }
+        "battery" => {
+            let level = rest
+                .get(1)
+                .ok_or_else(|| Error::InvalidInput("usage: droidlet emu battery <0-100>".into()))?;
+            adb::emu_control(&sdk, serial, &["power", "capacity", level])?
+        }
+        "network" => {
+            let speed = rest
+                .get(1)
+                .ok_or_else(|| Error::InvalidInput("usage: droidlet emu network <speed>".into()))?;
+            adb::emu_control(&sdk, serial, &["network", "speed", speed])?
+        }
+        other => {
+            return Err(Error::InvalidInput(format!("unknown emu command '{other}'")));
+        }
+    };
+    println!("{}", if out.is_empty() { "OK" } else { &out });
     Ok(())
 }
 

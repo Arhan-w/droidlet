@@ -103,6 +103,10 @@ pub struct InstanceConfig {
     pub headless: bool,
     pub enable_zram: bool,
     pub boot_animation: bool,
+    pub camera_front: String,
+    pub camera_back: String,
+    pub audio: bool,
+    pub network_speed: String,
     pub created_unix_secs: u64,
 }
 
@@ -126,6 +130,10 @@ impl InstanceConfig {
             headless: false,
             enable_zram: true,
             boot_animation: false,
+            camera_front: "emulated".to_string(),
+            camera_back: "webcam0".to_string(),
+            audio: true,
+            network_speed: "full".to_string(),
             created_unix_secs,
         }
     }
@@ -195,6 +203,10 @@ impl InstanceConfig {
              headless = {}\n\
              enable_zram = {}\n\
              boot_animation = {}\n\
+             camera_front = \"{}\"\n\
+             camera_back = \"{}\"\n\
+             audio = {}\n\
+             network_speed = \"{}\"\n\
              created_unix_secs = {}\n",
             self.name,
             self.preset.as_str(),
@@ -211,6 +223,10 @@ impl InstanceConfig {
             self.headless,
             self.enable_zram,
             self.boot_animation,
+            self.camera_front,
+            self.camera_back,
+            self.audio,
+            self.network_speed,
             self.created_unix_secs,
         )
     }
@@ -250,6 +266,10 @@ impl InstanceConfig {
                 "headless" => cfg.headless = parse_bool(key, val, line_no)?,
                 "enable_zram" => cfg.enable_zram = parse_bool(key, val, line_no)?,
                 "boot_animation" => cfg.boot_animation = parse_bool(key, val, line_no)?,
+                "camera_front" => cfg.camera_front = val.to_string(),
+                "camera_back" => cfg.camera_back = val.to_string(),
+                "audio" => cfg.audio = parse_bool(key, val, line_no)?,
+                "network_speed" => cfg.network_speed = val.to_string(),
                 "created_unix_secs" => cfg.created_unix_secs = parse_num(key, val, line_no)?,
                 _ => {
                     // Forward-compatible: ignore unknown future keys.

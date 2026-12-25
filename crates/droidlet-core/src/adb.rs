@@ -13,8 +13,11 @@ pub struct SdkInfo {
     pub adb: Option<PathBuf>,
     pub emulator: Option<PathBuf>,
     pub qemu: Option<PathBuf>,
+    pub sdkmanager: Option<PathBuf>,
+    pub avdmanager: Option<PathBuf>,
     pub platforms: Vec<String>,
     pub system_images: Vec<String>,
+    pub avds: Vec<String>,
 }
 
 /// Connected Android device entry parsed from `adb devices -l`.
@@ -34,16 +37,40 @@ pub fn discover_sdk() -> SdkInfo {
         .as_ref()
         .map(|r| r.join("platform-tools").join(format!("adb{exe}")))
         .filter(|p| p.is_file())
+        .or_else(|| find_local_sdk_file(&format!("platform-tools/adb{exe}")))
         .or_else(|| find_in_path(&format!("adb{exe}")));
 
     let emulator = sdk_root
         .as_ref()
         .map(|r| r.join("emulator").join(format!("emulator{exe}")))
         .filter(|p| p.is_file())
+        .or_else(|| find_local_sdk_file(&format!("emulator/emulator{exe}")))
         .or_else(|| find_in_path(&format!("emulator{exe}")));
 
     let qemu = find_in_path(&format!("qemu-system-x86_64{exe}"))
         .or_else(|| find_in_path(&format!("qemu-system-aarch64{exe}")));
+
+    let bat = if cfg!(windows) { ".bat" } else { "" };
+    let sdkmanager = sdk_root
+        .as_ref()
+        .map(|r| {
+            r.join("cmdline-tools")
+                .join("latest")
+                .join("bin")
+                .join(format!("sdkmanager{bat}"))
+        })
+        .filter(|p| p.is_file())
+        .or_else(|| find_local_sdk_file(&format!("cmdline-tools/latest/bin/sdkmanager{bat}")));
+    let avdmanager = sdk_root
+        .as_ref()
+        .map(|r| {
+            r.join("cmdline-tools")
+                .join("latest")
+                .join("bin")
+                .join(format!("avdmanager{bat}"))
+        })
+        .filter(|p| p.is_file())
+        .or_else(|| find_local_sdk_file(&format!("cmdline-tools/latest/bin/avdmanager{bat}")));
 
     let platforms = sdk_root
         .as_ref()
@@ -55,14 +82,68 @@ pub fn discover_sdk() -> SdkInfo {
         .map(|r| list_subdirs(&r.join("system-images")))
         .unwrap_or_default();
 
+    let avds = list_avds(sdk_root.as_deref());
+
     SdkInfo {
         sdk_root,
         adb,
         emulator,
         qemu,
+        sdkmanager,
+        avdmanager,
         platforms,
         system_images,
+        avds,
     }
+}
+
+/// Discovers installed Android Virtual Devices (AVDs) across standard and custom locations.
+pub fn list_avds(sdk_root: Option<&Path>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(custom) = env::var_os("ANDROID_AVD_HOME") {
+        dirs.push(PathBuf::from(custom));
+    }
+    if let Some(root) = sdk_root {
+        dirs.push(root.join("avd"));
+    }
+    if let Some(profile) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        dirs.push(PathBuf::from(profile).join(".android").join("avd"));
+    }
+    let mut found = Vec::new();
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("ini") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    if !found.contains(&stem.to_string()) {
+                        found.push(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Returns the preferred directory where AVD `.ini`/`.avd` folders live.
+pub fn avd_home_dir(sdk_root: Option<&Path>) -> PathBuf {
+    if let Some(custom) = env::var_os("ANDROID_AVD_HOME") {
+        return PathBuf::from(custom);
+    }
+    if let Some(root) = sdk_root {
+        let candidate = root.join("avd");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    if let Some(profile) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        return PathBuf::from(profile).join(".android").join("avd");
+    }
+    PathBuf::from(".android").join("avd")
 }
 
 /// Lists connected devices using `adb devices -l`.
@@ -228,7 +309,9 @@ pub fn send_input_args(sdk: &SdkInfo, serial: Option<&str>, input_args: &[String
     Ok(())
 }
 
-/// Builds low-RAM, fast-boot command-line arguments for Android SDK `emulator`.
+/// Builds low-RAM, fast-boot command-line arguments for Android SDK `emulator`
+/// including real PC webcam passthrough (`-camera-back` / `-camera-front`),
+/// audio/microphone toggle, and network throttling.
 pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> {
     let mut args = vec![
         "-avd".to_string(),
@@ -240,12 +323,18 @@ pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> 
         "-port".to_string(),
         cfg.adb_port.to_string(),
         "-no-snapshot-save".to_string(),
-        "-no-audio".to_string(),
         "-netdelay".to_string(),
         "none".to_string(),
         "-netspeed".to_string(),
-        "full".to_string(),
+        cfg.network_speed.clone(),
+        "-camera-front".to_string(),
+        cfg.camera_front.clone(),
+        "-camera-back".to_string(),
+        cfg.camera_back.clone(),
     ];
+    if !cfg.audio {
+        args.push("-no-audio".to_string());
+    }
     if !cfg.boot_animation {
         args.push("-no-boot-anim".to_string());
     }
@@ -261,6 +350,51 @@ pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> 
     args.push("-gpu".to_string());
     args.push(gpu.to_string());
     args
+}
+
+/// Spawns the Android SDK emulator window detached with proper SDK & AVD environment vars.
+pub fn start_avd_detached(sdk: &SdkInfo, cfg: &InstanceConfig, avd_name: &str) -> Result<u32> {
+    let emu = sdk.emulator.as_deref().ok_or_else(|| {
+        Error::NotFound(
+            "Android emulator binary not installed yet. Run `droidlet setup --sdk-dir D:\\Android\\Sdk`."
+                .into(),
+        )
+    })?;
+    let args = build_emulator_args(cfg, avd_name);
+    let mut cmd = Command::new(emu);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(root) = &sdk.sdk_root {
+        cmd.env("ANDROID_SDK_ROOT", root).env("ANDROID_HOME", root);
+    }
+    let avd_home = avd_home_dir(sdk.sdk_root.as_deref());
+    if avd_home.is_dir() {
+        cmd.env("ANDROID_AVD_HOME", avd_home);
+    }
+    let child = cmd.spawn()?;
+    Ok(child.id())
+}
+
+/// Sends a live control command to a running Android emulator via `adb emu`.
+pub fn emu_control(sdk: &SdkInfo, serial: Option<&str>, emu_args: &[&str]) -> Result<String> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.arg("emu").args(emu_args);
+    let out = cmd.output()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !out.status.success() {
+        return Err(Error::Adb(format!("adb emu failed: {}", text.trim())));
+    }
+    Ok(text.trim().to_string())
 }
 
 /// Builds ultra-lean command-line arguments for `qemu-system-x86_64` when booting a raw/kernel image.
@@ -314,6 +448,12 @@ fn find_sdk_root() -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
+        for fallback in [r"D:\Android\Sdk", r"C:\Android\Sdk"] {
+            let p = PathBuf::from(fallback);
+            if p.join("emulator").is_dir() || p.join("system-images").is_dir() {
+                return Some(p);
+            }
+        }
         if let Some(local) = env::var_os("LOCALAPPDATA") {
             let p = PathBuf::from(local).join("Android").join("Sdk");
             if p.is_dir() {
@@ -346,6 +486,23 @@ fn find_sdk_root() -> Option<PathBuf> {
                 return Some(p);
             }
         }
+    }
+    None
+}
+
+fn find_local_sdk_file(rel: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("Android").join("Sdk").join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = rel;
     }
     None
 }
@@ -405,5 +562,8 @@ R58N123ABC\toffline transport_id:2
         assert!(args.contains(&"-no-window".to_string()));
         assert!(args.contains(&"swiftshader_indirect".to_string()));
         assert!(args.contains(&"512".to_string()));
+        assert!(args.contains(&"-camera-back".to_string()));
+        assert!(args.contains(&"webcam0".to_string()));
+        assert!(args.contains(&"-camera-front".to_string()));
     }
 }

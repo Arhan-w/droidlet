@@ -12,6 +12,7 @@ pub mod hypervisor;
 pub mod image;
 pub mod input;
 pub mod instance;
+pub mod media;
 pub mod vmm;
 
 use std::env;

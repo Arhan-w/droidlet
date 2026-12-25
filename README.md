@@ -166,7 +166,10 @@ cargo build --release --bin droidlet
 | `droidlet snapshot list <name> [--json]` | List saved snapshots |
 | `droidlet snapshot restore <name> <tag>` | Restore instance config from a snapshot |
 | `droidlet remove <name>` | Delete an instance and its overlay disk |
-| `droidlet start <name> [--avd <name>] [--dry-run]` | Launch via stripped low-RAM `emulator` or `qemu-system-x86_64` flags |
+| `droidlet start <name> [--avd <name>] [--dry-run]` | Launch Android window detached (auto-picks AVD + PC webcam + audio + low-RAM flags) |
+| `droidlet avds [--json]` | List installed Android Virtual Devices (AVDs) |
+| `droidlet cameras [--json]` | List host PC webcams & audio/mic devices for passthrough |
+| `droidlet emu <rotate\|gps\|battery\|network\|kill>` | Send live sensor/device controls via `adb emu` |
 
 ### Android Dev & Input
 | Command | Description |

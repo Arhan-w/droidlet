@@ -9,8 +9,10 @@ use droidlet_core::config::Preset;
 use droidlet_core::doctor::run_doctor;
 use droidlet_core::input::{list_saved_keymaps, KeymapProfile};
 use droidlet_core::instance::{
-    clone_instance, create_instance, list_instances, next_available_adb_port, remove_instance,
+    clone_instance, create_instance, list_instances, load_instance, next_available_adb_port,
+    remove_instance, update_config_key,
 };
+use droidlet_core::media;
 use droidlet_core::vmm;
 use droidlet_core::{Error, Result};
 use std::io::{Read, Write};
@@ -84,6 +86,113 @@ fn route(method: &str, path: &str, query: &str) -> (&'static str, &'static str, 
             format!("{{\"ok\":true,\"version\":\"{}\"}}", env!("CARGO_PKG_VERSION")),
         ),
         ("GET", "/api/doctor") => ("200 OK", "application/json", run_doctor().to_json()),
+        ("GET", "/api/hardware") => (
+            "200 OK",
+            "application/json",
+            media::discover_hardware().to_json(),
+        ),
+        ("GET", "/api/avds") => {
+            let sdk = adb::discover_sdk();
+            let list = sdk
+                .avds
+                .iter()
+                .map(|a| format!("\"{}\"", json_esc(a)))
+                .collect::<Vec<_>>()
+                .join(",");
+            (
+                "200 OK",
+                "application/json",
+                format!(
+                    "{{\"emulator_installed\":{},\"sdk_root\":{},\"avds\":[{list}]}}",
+                    sdk.emulator.is_some(),
+                    sdk.sdk_root
+                        .as_ref()
+                        .map(|p| format!("\"{}\"", json_esc(&p.to_string_lossy())))
+                        .unwrap_or_else(|| "null".into())
+                ),
+            )
+        }
+        ("POST", "/api/instances/start") => {
+            let Some(name) = query_param(query, "name") else {
+                return err_json("400 Bad Request", &Error::InvalidInput("missing name".into()));
+            };
+            let inst = match load_instance(&name) {
+                Ok(i) => i,
+                Err(e) => return err_json("404 Not Found", &e),
+            };
+            let sdk = adb::discover_sdk();
+            let avd_name = query_param(query, "avd")
+                .or_else(|| sdk.avds.iter().find(|a| a.eq_ignore_ascii_case(&name)).cloned())
+                .or_else(|| sdk.avds.first().cloned());
+            let Some(avd) = avd_name else {
+                return err_json(
+                    "400 Bad Request",
+                    &Error::NotFound(
+                        "No Android AVD found yet — install emulator + system image on D:\\Android\\Sdk first."
+                            .into(),
+                    ),
+                );
+            };
+            match adb::start_avd_detached(&sdk, &inst.config, &avd) {
+                Ok(pid) => (
+                    "200 OK",
+                    "application/json",
+                    format!(
+                        "{{\"launched\":true,\"pid\":{pid},\"avd\":\"{}\",\"camera_back\":\"{}\",\"camera_front\":\"{}\",\"audio\":{}}}",
+                        json_esc(&avd),
+                        json_esc(&inst.config.camera_back),
+                        json_esc(&inst.config.camera_front),
+                        inst.config.audio
+                    ),
+                ),
+                Err(e) => err_json("500 Internal Server Error", &e),
+            }
+        }
+        ("POST", "/api/instances/config") => {
+            let (Some(name), Some(key), Some(val)) = (
+                query_param(query, "name"),
+                query_param(query, "key"),
+                query_param(query, "value"),
+            ) else {
+                return err_json(
+                    "400 Bad Request",
+                    &Error::InvalidInput("missing name, key, or value".into()),
+                );
+            };
+            match update_config_key(&name, &key, &val) {
+                Ok(_) => (
+                    "200 OK",
+                    "application/json",
+                    format!("{{\"ok\":true,\"name\":\"{}\",\"key\":\"{}\",\"value\":\"{}\"}}", json_esc(&name), json_esc(&key), json_esc(&val)),
+                ),
+                Err(e) => err_json("400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/emu") => {
+            let cmd = query_param(query, "cmd").unwrap_or_default();
+            let sdk = adb::discover_sdk();
+            let res = match cmd.as_str() {
+                "rotate" => adb::emu_control(&sdk, None, &["rotate"]),
+                "gps" => {
+                    let lat = query_param(query, "lat").unwrap_or_else(|| "28.6139".into());
+                    let lon = query_param(query, "lon").unwrap_or_else(|| "77.2090".into());
+                    adb::emu_control(&sdk, None, &["geo", "fix", &lon, &lat])
+                }
+                "battery" => {
+                    let level = query_param(query, "level").unwrap_or_else(|| "85".into());
+                    adb::emu_control(&sdk, None, &["power", "capacity", &level])
+                }
+                _ => Err(Error::InvalidInput("unknown emu cmd".into())),
+            };
+            match res {
+                Ok(out) => (
+                    "200 OK",
+                    "application/json",
+                    format!("{{\"ok\":true,\"output\":\"{}\"}}", json_esc(&out)),
+                ),
+                Err(e) => err_json("400 Bad Request", &e),
+            }
+        }
         ("POST", "/api/selftest") => match vmm::run_serial_selftest() {
             Ok(res) => ("200 OK", "application/json", res.to_json()),
             Err(e) => err_json("500 Internal Server Error", &e),
@@ -99,14 +208,17 @@ fn route(method: &str, path: &str, query: &str) -> (&'static str, &'static str, 
                             .map(|d| (d.allocated_bytes, d.virtual_bytes))
                             .unwrap_or((0, 0));
                         format!(
-                            "{{\"name\":\"{}\",\"preset\":\"{}\",\"ram_mb\":{},\"cpus\":{},\"allocated_bytes\":{},\"virtual_bytes\":{},\"adb_port\":{}}}",
+                            "{{\"name\":\"{}\",\"preset\":\"{}\",\"ram_mb\":{},\"cpus\":{},\"allocated_bytes\":{},\"virtual_bytes\":{},\"adb_port\":{},\"camera_back\":\"{}\",\"camera_front\":\"{}\",\"audio\":{}}}",
                             inst.config.name,
                             inst.config.preset.as_str(),
                             inst.config.ram_mb,
                             inst.config.cpus,
                             used,
                             virt,
-                            inst.config.adb_port
+                            inst.config.adb_port,
+                            json_esc(&inst.config.camera_back),
+                            json_esc(&inst.config.camera_front),
+                            inst.config.audio
                         )
                     })
                     .collect();

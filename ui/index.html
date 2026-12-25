@@ -513,7 +513,7 @@
         <div class="brand-mark" aria-hidden="true">d</div>
         <div>
           <div class="brand-title">droidlet</div>
-          <div class="brand-sub">v1.2.0 · Pure Rust</div>
+          <div class="brand-sub">v1.3.0 · Pure Rust</div>
         </div>
       </div>
 
@@ -587,6 +587,29 @@
           <div class="row-sub" style="margin-top: 12px;" id="preset-summary">
             512 MiB RAM · 1 vCPU · 1 GiB sparse disk · 540×960 @ 240 dpi
           </div>
+        </div>
+
+        <div class="section-label">Hardware &amp; Peripherals</div>
+        <div class="card">
+          <div class="row">
+            <div class="row-title">PC Webcam</div>
+            <div class="row-val ok" id="hw-camera">Detecting…</div>
+          </div>
+          <div class="row">
+            <div class="row-title">Audio / Microphone</div>
+            <div class="row-val" id="hw-audio">Detecting…</div>
+          </div>
+          <div class="row">
+            <div class="row-title">Android AVDs</div>
+            <div class="row-val" id="hw-avds">Checking…</div>
+          </div>
+        </div>
+
+        <div class="section-label">Quick Device Controls</div>
+        <div class="card pad-card" style="display:flex; flex-wrap:wrap; gap:10px;">
+          <button class="btn btn-tinted" id="btn-emu-rotate">Rotate Screen</button>
+          <button class="btn btn-tinted" id="btn-emu-gps">Set GPS (Delhi)</button>
+          <button class="btn btn-tinted" id="btn-emu-battery">Battery 100%</button>
         </div>
 
         <div class="section-label">Android SDK</div>
@@ -738,14 +761,49 @@
         return;
       }
       list.innerHTML = instances.map(i => `
-        <div class="row">
-          <div>
+        <div class="row" style="flex-wrap:wrap; gap:10px;">
+          <div style="flex:1; min-width:180px;">
             <div class="row-title" style="font-weight:600;">${i.name}</div>
-            <div class="row-sub">${i.preset} · ${i.ram} MiB RAM · ${i.cpu} vCPU · ${i.used} used / ${i.virtual} virtual · port ${i.port}</div>
+            <div class="row-sub">${i.preset} · ${i.ram} MiB RAM · ${i.cpu} vCPU · ${i.used} / ${i.virtual} · port ${i.port}</div>
+            <div class="row-sub" style="margin-top:4px;">Cam: <strong>${i.camera_back || "webcam0"}</strong> · Front: ${i.camera_front || "emulated"} · Audio: ${i.audio === false ? "Off" : "On"}</div>
           </div>
-          <button class="btn btn-destructive" data-remove="${i.name}">Remove</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button class="btn btn-primary" style="min-height:40px; padding:0 14px; font-size:0.8125rem;" data-start="${i.name}">Launch Android</button>
+            <button class="btn btn-tinted" style="min-height:40px; padding:0 12px; font-size:0.8125rem;" data-cam="${i.name}" data-cam-cur="${i.camera_back || "webcam0"}">Switch Cam</button>
+            <button class="btn btn-destructive" style="min-height:40px;" data-remove="${i.name}">Remove</button>
+          </div>
         </div>
       `).join("");
+      list.querySelectorAll("[data-start]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const name = btn.dataset.start;
+          if (!liveApi) {
+            showToast(`Run 'droidlet serve' to launch '${name}'`);
+            return;
+          }
+          const res = await fetch(`/api/instances/start?name=${encodeURIComponent(name)}`, { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.launched) {
+            showToast(`Launched '${data.avd}' (PID ${data.pid}, cam: ${data.camera_back})`);
+          } else {
+            showToast(data.error || "No AVD installed yet — see setup steps");
+          }
+        });
+      });
+      list.querySelectorAll("[data-cam]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const name = btn.dataset.cam;
+          const next = btn.dataset.camCur === "webcam0" ? "emulated" : btn.dataset.camCur === "emulated" ? "virtualscene" : "webcam0";
+          if (liveApi) {
+            await fetch(`/api/instances/config?name=${encodeURIComponent(name)}&key=camera_back&value=${encodeURIComponent(next)}`, { method: "POST" });
+            await syncLiveState();
+          } else {
+            instances = instances.map(x => x.name === name ? { ...x, camera_back: next } : x);
+            renderInstances();
+          }
+          showToast(`Back camera set to '${next}'`);
+        });
+      });
       list.querySelectorAll("[data-remove]").forEach(btn => {
         btn.addEventListener("click", async () => {
           const name = btn.dataset.remove;
@@ -826,9 +884,11 @@
       return b + " B";
     }
     async function syncLiveState() {
-      const [instRes, devRes] = await Promise.all([
+      const [instRes, devRes, hwRes, avdRes] = await Promise.all([
         fetch("/api/instances").catch(() => null),
-        fetch("/api/devices").catch(() => null)
+        fetch("/api/devices").catch(() => null),
+        fetch("/api/hardware").catch(() => null),
+        fetch("/api/avds").catch(() => null)
       ]);
       if (instRes && instRes.ok) {
         const rows = await instRes.json();
@@ -839,7 +899,10 @@
           cpu: r.cpus,
           used: fmtBytes(r.allocated_bytes),
           virtual: fmtBytes(r.virtual_bytes),
-          port: r.adb_port
+          port: r.adb_port,
+          camera_back: r.camera_back,
+          camera_front: r.camera_front,
+          audio: r.audio
         }));
         renderInstances();
       }
@@ -848,7 +911,48 @@
         const badge = document.getElementById("nav-count-devices");
         if (badge) badge.textContent = String(devs.length);
       }
+      if (hwRes && hwRes.ok) {
+        const hw = await hwRes.json();
+        const camEl = document.getElementById("hw-camera");
+        const audEl = document.getElementById("hw-audio");
+        if (camEl) {
+          camEl.textContent = hw.cameras.length ? `${hw.cameras[0].name} (${hw.cameras[0].id})` : "None (use emulated)";
+          camEl.className = hw.cameras.length ? "row-val ok" : "row-val warn";
+        }
+        if (audEl) {
+          audEl.textContent = hw.audio.length ? hw.audio[0].name : "None detected";
+        }
+      }
+      if (avdRes && avdRes.ok) {
+        const avdData = await avdRes.json();
+        const el = document.getElementById("hw-avds");
+        if (el) {
+          if (avdData.emulator_installed && avdData.avds.length) {
+            el.textContent = avdData.avds.join(", ");
+            el.className = "row-val ok";
+          } else {
+            el.textContent = avdData.emulator_installed ? "Emulator ready (no AVD)" : "Not installed yet";
+            el.className = "row-val warn";
+          }
+        }
+      }
     }
+
+    document.getElementById("btn-emu-rotate").addEventListener("click", async () => {
+      if (!liveApi) return showToast("Available when running via `droidlet serve`");
+      const r = await fetch("/api/emu?cmd=rotate", { method: "POST" });
+      showToast(r.ok ? "Rotated Android screen" : "Start an Android emulator first");
+    });
+    document.getElementById("btn-emu-gps").addEventListener("click", async () => {
+      if (!liveApi) return showToast("Available when running via `droidlet serve`");
+      const r = await fetch("/api/emu?cmd=gps&lat=28.6139&lon=77.2090", { method: "POST" });
+      showToast(r.ok ? "GPS set to 28.6139, 77.2090" : "Start an Android emulator first");
+    });
+    document.getElementById("btn-emu-battery").addEventListener("click", async () => {
+      if (!liveApi) return showToast("Available when running via `droidlet serve`");
+      const r = await fetch("/api/emu?cmd=battery&level=100", { method: "POST" });
+      showToast(r.ok ? "Battery set to 100%" : "Start an Android emulator first");
+    });
     (async () => {
       if (location.protocol.startsWith("http")) {
         try {

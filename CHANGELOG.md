@@ -2,6 +2,15 @@
 
 All notable changes to `droidlet` are documented in this file.
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- **PC Webcam & Audio/Mic Discovery (`droidlet-core::media`):** Cross-platform host peripheral detection (Windows `Win32_PnPEntity` / `Win32_SoundDevice`, Linux V4L2 / ALSA, macOS `system_profiler`), exposed via `droidlet cameras [--json]` and `GET /api/hardware`.
+- **Real Webcam Passthrough & Peripherals in Instances:** Added `camera_front`, `camera_back` (`webcam0`, `emulated`, `virtualscene`, `none`), `audio`, and `network_speed` config fields wired directly to `-camera-front`, `-camera-back`, `-no-audio`, and `-netspeed`.
+- **Fixed One-Click Android Launch:** `droidlet start <name>` now auto-selects an explicit `--avd`, a matching AVD name, or the first installed AVD, and spawns the emulator window detached with proper `ANDROID_SDK_ROOT` / `ANDROID_AVD_HOME` env vars (also supporting split installs such as `D:\Android\Sdk`).
+- **AVD Discovery & Live Emulator Controls:** Added `droidlet avds [--json]`, `droidlet emu <rotate|gps|battery|network|kill>`, plus live `GET /api/avds`, `POST /api/instances/start`, `POST /api/instances/config`, and `POST /api/emu` endpoints.
+- **Upgraded Live Control Center (`ui/index.html`):** Added **Launch Android** and **Switch Cam** buttons per instance, real PC webcam & audio readouts, AVD status, and quick **Rotate Screen / Set GPS / Battery 100%** controls.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

@@ -142,6 +142,10 @@ pub fn clone_instance(src_name: &str, dst_name: &str) -> Result<Instance> {
         c.headless = src.config.headless;
         c.enable_zram = src.config.enable_zram;
         c.boot_animation = src.config.boot_animation;
+        c.camera_front = src.config.camera_front.clone();
+        c.camera_back = src.config.camera_back.clone();
+        c.audio = src.config.audio;
+        c.network_speed = src.config.network_speed.clone();
     })
 }
 
@@ -190,6 +194,25 @@ pub fn update_config_key(name: &str, key: &str, value: &str) -> Result<InstanceC
         "headless" => c.headless = parse_bool_str(key, value)?,
         "enable_zram" => c.enable_zram = parse_bool_str(key, value)?,
         "boot_animation" => c.boot_animation = parse_bool_str(key, value)?,
+        "audio" => c.audio = parse_bool_str(key, value)?,
+        "camera_front" => {
+            c.camera_front = crate::media::validate_camera_mode(value)
+                .map_err(Error::InvalidInput)?;
+        }
+        "camera_back" => {
+            c.camera_back = crate::media::validate_camera_mode(value)
+                .map_err(Error::InvalidInput)?;
+        }
+        "network_speed" => match value {
+            "full" | "lte" | "umts" | "hsdpa" | "gsm" | "edge" => {
+                c.network_speed = value.to_string()
+            }
+            other => {
+                return Err(Error::InvalidInput(format!(
+                    "invalid network_speed '{other}' (expected: full, lte, umts, hsdpa, gsm, edge)"
+                )))
+            }
+        },
         "base_image" => {
             c.base_image = if value.is_empty() {
                 None

@@ -34,7 +34,11 @@ INSTANCES:
     snapshot <save|list|restore> ...   Manage lightweight instance snapshots
     remove <name>                      Delete an instance and its overlay disk
     start <name> [--avd <name>] [--dry-run]
-                                       Launch via lean emulator/QEMU backend
+                                       Launch Android (auto-picks AVD + webcam/audio)
+    avds [--json]                      List installed Android Virtual Devices
+    cameras [--json]                   List host PC webcams & audio/mic devices
+    emu <rotate|gps|battery|network|kill> [-s <serial>]
+                                       Send live sensor/device controls via adb emu
 
 ANDROID DEV & INPUT:
     devices [--json]                   List connected adb devices
