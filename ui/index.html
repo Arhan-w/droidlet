@@ -109,6 +109,7 @@
       font-family: var(--font-ui);
       -webkit-font-smoothing: antialiased;
       min-height: 100%;
+      overflow-x: hidden;
     }
 
     .app {
@@ -249,6 +250,7 @@
       padding: 20px 16px 96px;
       max-width: 860px;
       width: 100%;
+      min-width: 0;
       margin: 0 auto;
     }
 
@@ -260,13 +262,14 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      margin-bottom: 24px;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
     }
 
     h1 {
       margin: 0;
-      font-size: 2.125rem;
+      font-size: clamp(1.75rem, 5vw, 2.125rem);
       line-height: 1.2;
       font-weight: 700;
       letter-spacing: -0.02em;
@@ -309,11 +312,24 @@
       background: var(--separator);
     }
 
+    .row-val {
+      font-size: 0.9375rem;
+      color: var(--label-2);
+      text-align: right;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
     .row-title {
-      font-size: 1.0625rem;
+      font-size: 1rem;
       line-height: 1.3;
       color: var(--label);
+      min-width: 0;
     }
+
+    .row-val.accent { color: var(--accent-text); font-weight: 600; }
+    .row-val.ok { color: var(--green-text); font-weight: 600; }
+    .row-val.warn { color: var(--orange-text); font-weight: 600; }
 
     .row-sub {
       font-size: 0.8125rem;
@@ -321,17 +337,6 @@
       color: var(--label-2);
       margin-top: 2px;
     }
-
-    .row-val {
-      font-size: 0.9375rem;
-      color: var(--label-2);
-      text-align: right;
-      white-space: nowrap;
-    }
-
-    .row-val.accent { color: var(--accent-text); font-weight: 600; }
-    .row-val.ok { color: var(--green-text); font-weight: 600; }
-    .row-val.warn { color: var(--orange-text); font-weight: 600; }
 
     /* Buttons (Apple HIG: prominent uses --accent-fill, destructive uses --red-fill) */
     .btn {
@@ -360,9 +365,8 @@
 
     /* Segmented control */
     .segmented {
-      display: inline-grid;
-      grid-auto-flow: column;
-      grid-auto-columns: 1fr;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 2px;
       padding: 3px;
       border-radius: var(--radius-md);
@@ -406,13 +410,13 @@
     /* Functional layer: floating Liquid Glass bottom tab bar on compact widths */
     .tabbar {
       position: fixed;
-      left: 16px;
-      right: 16px;
-      bottom: 16px;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 4px;
-      padding: 6px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 2px;
+      padding: 5px;
       border-radius: 999px;
       background: var(--glass-bg);
       border: 1px solid var(--glass-border);
@@ -435,12 +439,14 @@
 
     .tabbar button {
       min-height: 44px;
+      min-width: 0;
+      padding: 4px 2px;
       border: 0;
       border-radius: 999px;
       background: transparent;
       color: var(--label-2);
       font: inherit;
-      font-size: 0.75rem;
+      font-size: 0.6875rem;
       font-weight: 600;
       display: flex;
       flex-direction: column;
@@ -537,7 +543,7 @@
           <span class="dot" aria-hidden="true"></span>
           WHPX Ready
         </div>
-        <div class="host-meta">432 KiB binary · zero external crates</div>
+        <div class="host-meta">465 KiB binary · zero external crates</div>
       </div>
     </aside>
 
@@ -595,7 +601,7 @@
           </div>
           <div class="row">
             <div class="row-title">CLI Command</div>
-            <div class="row-val mono">droidlet doctor --probe-vm</div>
+            <div class="row-val mono">droidlet vm-selftest</div>
           </div>
         </div>
       </section>

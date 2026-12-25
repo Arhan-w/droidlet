@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a lean feature or v0.2+ VMM capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or low-footprint goal would this unlock?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Keep footprint and zero-bloat principles in mind.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Footprint check
+      options:
+        - label: Works without adding heavy UI/runtime bloat (Electron/CEF/Qt)
+        - label: Useful for light apps, testing, dev, or minimal VMM booting
