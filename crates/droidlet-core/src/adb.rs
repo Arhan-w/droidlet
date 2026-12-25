@@ -313,6 +313,12 @@ pub fn send_input_args(sdk: &SdkInfo, serial: Option<&str>, input_args: &[String
 /// including real PC webcam passthrough (`-camera-back` / `-camera-front`),
 /// audio/microphone toggle, and network throttling.
 pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> {
+    // Android Emulator requires an even console port (adb automatically uses console_port + 1).
+    let console_port = if cfg.adb_port % 2 == 1 {
+        cfg.adb_port.saturating_sub(1)
+    } else {
+        cfg.adb_port
+    };
     let mut args = vec![
         "-avd".to_string(),
         avd_name.to_string(),
@@ -321,7 +327,7 @@ pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> 
         "-cores".to_string(),
         cfg.cpus.to_string(),
         "-port".to_string(),
-        cfg.adb_port.to_string(),
+        console_port.to_string(),
         "-no-snapshot-save".to_string(),
         "-netdelay".to_string(),
         "none".to_string(),
