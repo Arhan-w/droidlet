@@ -11,7 +11,8 @@ USAGE:
 
 SYSTEM & VMM:
     doctor [--json] [--probe-vm]       Check RAM, disk, WHPX/KVM, and Android SDK
-    vm-selftest [--json]               Boot real x86 guest in WHPX via NS16550A UART
+    vm-selftest [--json]               Boot real 16-bit guest in WHPX via NS16550A UART
+    vm-selftest64 [--json]             Boot real 64-bit Long-Mode x86_64 guest in WHPX
     vm-boot <bzImage> [options]        Inspect/plan Linux kernel boot & E820 zero-page
     bench [--iters N] [--json]         Benchmark sparse disk & WHPX/KVM/HVF boot latency
         --initrd <path>                       Optional initramfs path
@@ -35,6 +36,9 @@ INSTANCES:
     remove <name>                      Delete an instance and its overlay disk
     start <name> [--avd <name>] [--dry-run]
                                        Launch Android (auto-picks AVD + webcam/audio)
+    stop [name]                        Stop a running Android emulator cleanly
+    setup [--sdk-dir PATH] [--api 34] [--avd NAME] [--ram MB] [--dry-run]
+                                       Install lean AOSP emulator & tuned AVD
     avds [--json]                      List installed Android Virtual Devices
     cameras [--json]                   List host PC webcams & audio/mic devices
     emu <rotate|gps|battery|network|kill> [-s <serial>]

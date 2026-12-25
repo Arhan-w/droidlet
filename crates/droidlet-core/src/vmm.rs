@@ -58,6 +58,22 @@ pub fn run_serial_selftest() -> Result<VmSelfTestResult> {
     }
 }
 
+/// Runs a real **64-bit IA-32e Long-Mode** x86_64 guest inside WHPX using
+/// identity-mapped 4-level page tables ([`crate::longmode`]), flat 64-bit GDT,
+/// RIP-relative addressing, and our emulated NS16550A COM1 UART.
+pub fn run_longmode_selftest() -> Result<VmSelfTestResult> {
+    #[cfg(windows)]
+    {
+        windows_vmm::run_longmode_selftest()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::Hypervisor(
+            "64-bit long-mode guest self-test is currently implemented for Windows WHPX.".into(),
+        ))
+    }
+}
+
 /// Reports whether a planned Linux `bzImage` boot is ready to execute on this host.
 pub fn summarize_boot_plan(plan: &KernelBootPlan) -> String {
     format!(
@@ -100,10 +116,18 @@ mod windows_vmm {
     const WHV_MAP_GPA_RWX: u32 = 0x0000_0007;
 
     const WHV_X64_REG_RAX: u32 = 0x0000_0000;
+    const WHV_X64_REG_RSP: u32 = 0x0000_0004;
     const WHV_X64_REG_RIP: u32 = 0x0000_0010;
     const WHV_X64_REG_RFLAGS: u32 = 0x0000_0011;
+    const WHV_X64_REG_ES: u32 = 0x0000_0012;
     const WHV_X64_REG_CS: u32 = 0x0000_0013;
+    const WHV_X64_REG_SS: u32 = 0x0000_0014;
     const WHV_X64_REG_DS: u32 = 0x0000_0015;
+    const WHV_X64_REG_GDTR: u32 = 0x0000_001B;
+    const WHV_X64_REG_CR0: u32 = 0x0000_001C;
+    const WHV_X64_REG_CR3: u32 = 0x0000_001E;
+    const WHV_X64_REG_CR4: u32 = 0x0000_001F;
+    const WHV_X64_REG_EFER: u32 = 0x0000_2001;
 
     const WHV_EXIT_IO_PORT_ACCESS: u32 = 0x0000_0002;
     const WHV_EXIT_HALT: u32 = 0x0000_0008;
@@ -126,12 +150,23 @@ mod windows_vmm {
         raw: [u64; 2],
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WhvTableRegister {
+        pad: [u16; 3],
+        limit: u16,
+        base: u64,
+    }
+
     impl WhvRegisterValue {
         fn u64(val: u64) -> Self {
             Self { raw: [val, 0] }
         }
         fn segment(seg: WhvSegmentRegister) -> Self {
             unsafe { mem::transmute(seg) }
+        }
+        fn table(tbl: WhvTableRegister) -> Self {
+            unsafe { mem::transmute(tbl) }
         }
     }
 
@@ -509,6 +544,233 @@ mod windows_vmm {
 
             unsafe {
                 let _ = (api.unmap_gpa_range)(partition, 0, GUEST_MEM_SIZE as u64);
+            }
+            vp_res
+        })();
+
+        unsafe {
+            let _ = (api.delete_partition)(partition);
+            let _ = VirtualFree(guest_mem, 0, MEM_RELEASE);
+        }
+        result
+    }
+
+    /// Real 64-bit IA-32e Long-Mode execution proof inside WHPX.
+    pub fn run_longmode_selftest() -> Result<VmSelfTestResult> {
+        use crate::longmode::{
+            longmode_serial_payload, write_longmode_tables, CODE64_GPA, CR0_LONG_MODE, CR4_PAE,
+            EFER_LME_LMA, FLAT_GDT_64, GDT_CODE64_SELECTOR, GDT_DATA64_SELECTOR, GDT_GPA,
+            PML4_GPA, STACK64_GPA,
+        };
+
+        const MEM64_SIZE: usize = 256 * 1024;
+        let started = Instant::now();
+        let api = WhpxExports::load()?;
+        let mut bus = IoPortBus::new();
+
+        let guest_mem = unsafe {
+            VirtualAlloc(
+                ptr::null_mut(),
+                MEM64_SIZE,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        if guest_mem.is_null() {
+            return Err(Error::Hypervisor("VirtualAlloc(256 KiB) failed".into()));
+        }
+
+        unsafe {
+            let slice = std::slice::from_raw_parts_mut(guest_mem as *mut u8, MEM64_SIZE);
+            write_longmode_tables(slice).map_err(|m| Error::Hypervisor(m.into()))?;
+            let payload = longmode_serial_payload();
+            slice[CODE64_GPA as usize..CODE64_GPA as usize + payload.len()]
+                .copy_from_slice(&payload);
+        }
+
+        let mut partition: WhvPartitionHandle = ptr::null_mut();
+        let hr = unsafe { (api.create_partition)(&mut partition) };
+        if hr != 0 || partition.is_null() {
+            unsafe { VirtualFree(guest_mem, 0, MEM_RELEASE) };
+            return Err(hr_err("WHvCreatePartition", hr));
+        }
+
+        let result = (|| -> Result<VmSelfTestResult> {
+            let cpus: u32 = 1;
+            let hr = unsafe {
+                (api.set_partition_property)(
+                    partition,
+                    WHV_PARTITION_PROP_PROCESSOR_COUNT,
+                    (&cpus as *const u32).cast(),
+                    mem::size_of::<u32>() as u32,
+                )
+            };
+            if hr != 0 {
+                return Err(hr_err("WHvSetPartitionProperty(ProcessorCount)", hr));
+            }
+            let hr = unsafe { (api.setup_partition)(partition) };
+            if hr != 0 {
+                return Err(hr_err("WHvSetupPartition", hr));
+            }
+            let hr = unsafe {
+                (api.map_gpa_range)(partition, guest_mem, 0, MEM64_SIZE as u64, WHV_MAP_GPA_RWX)
+            };
+            if hr != 0 {
+                return Err(hr_err("WHvMapGpaRange", hr));
+            }
+
+            let vp_res = (|| -> Result<VmSelfTestResult> {
+                let hr = unsafe { (api.create_vp)(partition, 0, 0) };
+                if hr != 0 {
+                    return Err(hr_err("WHvCreateVirtualProcessor", hr));
+                }
+
+                let run_res = (|| -> Result<VmSelfTestResult> {
+                    let cs64 = WhvSegmentRegister {
+                        base: 0,
+                        limit: 0xFFFF_FFFF,
+                        selector: GDT_CODE64_SELECTOR,
+                        attributes: 0xA09B, // Long mode (L=1), G=1, P=1, DPL=0, S=1, Code RX/A
+                    };
+                    let data64 = WhvSegmentRegister {
+                        base: 0,
+                        limit: 0xFFFF_FFFF,
+                        selector: GDT_DATA64_SELECTOR,
+                        attributes: 0xC093, // 32/64 flat data, G=1, P=1, DPL=0, S=1, RW/A
+                    };
+                    let gdtr = WhvTableRegister {
+                        pad: [0; 3],
+                        limit: (mem::size_of_val(&FLAT_GDT_64) - 1) as u16,
+                        base: GDT_GPA,
+                    };
+
+                    let names = [
+                        WHV_X64_REG_CR3,
+                        WHV_X64_REG_CR4,
+                        WHV_X64_REG_EFER,
+                        WHV_X64_REG_CR0,
+                        WHV_X64_REG_GDTR,
+                        WHV_X64_REG_CS,
+                        WHV_X64_REG_DS,
+                        WHV_X64_REG_ES,
+                        WHV_X64_REG_SS,
+                        WHV_X64_REG_RSP,
+                        WHV_X64_REG_RIP,
+                        WHV_X64_REG_RFLAGS,
+                    ];
+                    let vals = [
+                        WhvRegisterValue::u64(PML4_GPA),
+                        WhvRegisterValue::u64(CR4_PAE),
+                        WhvRegisterValue::u64(EFER_LME_LMA),
+                        WhvRegisterValue::u64(CR0_LONG_MODE),
+                        WhvRegisterValue::table(gdtr),
+                        WhvRegisterValue::segment(cs64),
+                        WhvRegisterValue::segment(data64),
+                        WhvRegisterValue::segment(data64),
+                        WhvRegisterValue::segment(data64),
+                        WhvRegisterValue::u64(STACK64_GPA),
+                        WhvRegisterValue::u64(CODE64_GPA),
+                        WhvRegisterValue::u64(0x2),
+                    ];
+                    let hr = unsafe {
+                        (api.set_vp_regs)(
+                            partition,
+                            0,
+                            names.as_ptr(),
+                            names.len() as u32,
+                            vals.as_ptr(),
+                        )
+                    };
+                    if hr != 0 {
+                        return Err(hr_err("WHvSetVirtualProcessorRegisters(longmode)", hr));
+                    }
+
+                    let mut exit_ctx: WhvRunVpExitContext = unsafe { mem::zeroed() };
+                    let mut vm_exits = 0u32;
+                    loop {
+                        if vm_exits >= 128 {
+                            return Err(Error::Hypervisor(
+                                "64-bit self-test exceeded 128 exits without halting".into(),
+                            ));
+                        }
+                        let hr = unsafe {
+                            (api.run_vp)(
+                                partition,
+                                0,
+                                (&mut exit_ctx as *mut WhvRunVpExitContext).cast(),
+                                mem::size_of::<WhvRunVpExitContext>() as u32,
+                            )
+                        };
+                        if hr != 0 {
+                            return Err(hr_err("WHvRunVirtualProcessor(64-bit)", hr));
+                        }
+                        vm_exits += 1;
+
+                        match exit_ctx.exit_reason {
+                            WHV_EXIT_IO_PORT_ACCESS => {
+                                let io: WhvX64IoPortAccessContext = unsafe {
+                                    ptr::read_unaligned(
+                                        exit_ctx.payload.as_ptr().cast::<WhvX64IoPortAccessContext>(),
+                                    )
+                                };
+                                let is_write = (io.access_info & 1) != 0;
+                                let size = ((io.access_info >> 1) & 0x7) as u8;
+                                let size = if size == 0 { 1 } else { size };
+                                let instr_len = u64::from(exit_ctx.vp_context.instr_len_cr8 & 0x0F);
+                                let next_rip = exit_ctx.vp_context.rip + instr_len;
+                                if is_write {
+                                    let _ = bus.write(io.port_number, size, io.rax as u32);
+                                    let rn = [WHV_X64_REG_RIP];
+                                    let rv = [WhvRegisterValue::u64(next_rip)];
+                                    let hr = unsafe {
+                                        (api.set_vp_regs)(partition, 0, rn.as_ptr(), 1, rv.as_ptr())
+                                    };
+                                    if hr != 0 {
+                                        return Err(hr_err("WHvSetVirtualProcessorRegisters(RIP64)", hr));
+                                    }
+                                } else {
+                                    let data = bus.read(io.port_number, size);
+                                    let rn = [WHV_X64_REG_RAX, WHV_X64_REG_RIP];
+                                    let rv = [
+                                        WhvRegisterValue::u64(u64::from(data)),
+                                        WhvRegisterValue::u64(next_rip),
+                                    ];
+                                    let hr = unsafe {
+                                        (api.set_vp_regs)(partition, 0, rn.as_ptr(), 2, rv.as_ptr())
+                                    };
+                                    if hr != 0 {
+                                        return Err(hr_err("WHvSetVirtualProcessorRegisters(IN64)", hr));
+                                    }
+                                }
+                            }
+                            WHV_EXIT_HALT => break,
+                            other => {
+                                return Err(Error::Hypervisor(format!(
+                                    "Unexpected 64-bit VM exit 0x{other:08X} at RIP=0x{:X}",
+                                    exit_ctx.vp_context.rip
+                                )));
+                            }
+                        }
+                    }
+
+                    Ok(VmSelfTestResult {
+                        backend: "WHPX-x86_64",
+                        serial_output: bus.serial.output_string(),
+                        vm_exits,
+                        io_reads: bus.io_reads,
+                        io_writes: bus.io_writes,
+                        elapsed_us: started.elapsed().as_micros() as u64,
+                    })
+                })();
+
+                unsafe {
+                    let _ = (api.delete_vp)(partition, 0);
+                }
+                run_res
+            })();
+
+            unsafe {
+                let _ = (api.unmap_gpa_range)(partition, 0, MEM64_SIZE as u64);
             }
             vp_res
         })();

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Arhan.droidlet
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: Arhan
+PublisherUrl: https://github.com/Arhan-w
+PackageName: droidlet
+PackageUrl: https://github.com/Arhan-w/droidlet
+License: MIT
+LicenseUrl: https://github.com/Arhan-w/droidlet/blob/main/LICENSE-MIT
+ShortDescription: Ultra-light Android emulator runner, Linux bzImage loader & 64-bit WHPX micro-VMM in pure Rust.
+Description: Zero-dependency pure-Rust Android emulator runner, dev toolkit, PC webcam passthrough manager, embedded Control Center web server, and 64-bit Long-Mode WHPX micro-VMM.
+Tags:
+  - android
+  - emulator
+  - rust
+  - whpx
+  - adb
+  - hypervisor
+  - lightweight
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: droidlet.exe
+        PortableCommandAlias: droidlet
+    InstallerUrl: https://github.com/Arhan-w/droidlet/releases/download/v2.0.0/droidlet-windows-x86_64.zip
+    InstallerSha256: EBC560A5B00D31E49E8B27109E14E3BEB08AFF4CA3CFFDC05BDB85CA604577AC
+ManifestType: singleton
+ManifestVersion: 1.6.0

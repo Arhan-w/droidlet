@@ -16,6 +16,7 @@ use droidlet_core::instance::{
     next_available_adb_port, remove_instance, restore_snapshot, save_snapshot, update_config_key,
 };
 use droidlet_core::media;
+use droidlet_core::setup::{self, SetupOptions};
 use droidlet_core::vmm;
 use droidlet_core::{data_dir, format_bytes, Error};
 use std::env;
@@ -34,7 +35,10 @@ fn main() -> ExitCode {
     let result = match args[0].as_str() {
         "doctor" => cmd_doctor(&args[1..]),
         "vm-selftest" => cmd_vm_selftest(&args[1..]),
+        "vm-selftest64" => cmd_vm_selftest64(&args[1..]),
         "vm-boot" => cmd_vm_boot(&args[1..]),
+        "setup" => cmd_setup(&args[1..]),
+        "stop" => cmd_stop(&args[1..]),
         "bench" => cmd_bench(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
         "create" => cmd_create(&args[1..]),
@@ -185,6 +189,86 @@ fn cmd_vm_selftest(args: &[String]) -> droidlet_core::Result<()> {
         res.vm_exits, res.io_reads, res.io_writes
     );
     println!("  Elapsed      : {:.2} ms", res.elapsed_us as f64 / 1000.0);
+    Ok(())
+}
+
+fn cmd_vm_selftest64(args: &[String]) -> droidlet_core::Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let res = vmm::run_longmode_selftest()?;
+    if json {
+        println!("{}", res.to_json());
+        return Ok(());
+    }
+    println!("64-bit Long-Mode self-test PASSED ({})", res.backend);
+    println!("  Guest serial : {:?}", res.serial_output);
+    println!(
+        "  VM exits     : {} ({} IO reads, {} IO writes)",
+        res.vm_exits, res.io_reads, res.io_writes
+    );
+    println!("  Elapsed      : {:.2} ms", res.elapsed_us as f64 / 1000.0);
+    Ok(())
+}
+
+fn cmd_setup(args: &[String]) -> droidlet_core::Result<()> {
+    let default_sdk = if cfg!(windows) && std::path::Path::new("D:\\").exists() {
+        PathBuf::from(r"D:\Android\Sdk")
+    } else if let Some(r) = adb::discover_sdk().sdk_root {
+        r
+    } else {
+        data_dir().join("android-sdk")
+    };
+    let mut opts = SetupOptions {
+        sdk_dir: default_sdk,
+        api: 34,
+        avd_name: "droidlet-lite".into(),
+        ram_mb: 1024,
+        gpu_mode: "swiftshader_indirect".into(),
+        camera_back: "webcam0".into(),
+        dry_run: false,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sdk-dir" => opts.sdk_dir = PathBuf::from(next_val(args, &mut i, "--sdk-dir")?),
+            "--api" => {
+                opts.api = next_val(args, &mut i, "--api")?
+                    .parse()
+                    .map_err(|_| Error::InvalidInput("invalid --api".into()))?;
+            }
+            "--avd" => opts.avd_name = next_val(args, &mut i, "--avd")?.to_string(),
+            "--ram" => {
+                opts.ram_mb = next_val(args, &mut i, "--ram")?
+                    .parse()
+                    .map_err(|_| Error::InvalidInput("invalid --ram".into()))?;
+            }
+            "--gpu" => opts.gpu_mode = next_val(args, &mut i, "--gpu")?.to_string(),
+            "--dry-run" => opts.dry_run = true,
+            flag => return Err(Error::InvalidInput(format!("unknown flag '{flag}'"))),
+        }
+        i += 1;
+    }
+    let summary = setup::run_setup(&opts)?;
+    println!("{summary}");
+    Ok(())
+}
+
+fn cmd_stop(args: &[String]) -> droidlet_core::Result<()> {
+    let sdk = adb::discover_sdk();
+    let console_port = if let Some(name) = args.first() {
+        let inst = load_instance(name)?;
+        if inst.config.adb_port % 2 == 1 {
+            inst.config.adb_port.saturating_sub(1)
+        } else {
+            inst.config.adb_port
+        }
+    } else {
+        5554
+    };
+    let out = adb::stop_emulator(&sdk, console_port)?;
+    println!(
+        "Stopped emulator-{console_port}{}",
+        if out.is_empty() { String::new() } else { format!(" ({out})") }
+    );
     Ok(())
 }
 

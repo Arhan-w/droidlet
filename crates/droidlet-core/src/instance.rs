@@ -145,6 +145,7 @@ pub fn clone_instance(src_name: &str, dst_name: &str) -> Result<Instance> {
         c.camera_front = src.config.camera_front.clone();
         c.camera_back = src.config.camera_back.clone();
         c.audio = src.config.audio;
+        c.quick_boot = src.config.quick_boot;
         c.network_speed = src.config.network_speed.clone();
     })
 }
@@ -195,6 +196,7 @@ pub fn update_config_key(name: &str, key: &str, value: &str) -> Result<InstanceC
         "enable_zram" => c.enable_zram = parse_bool_str(key, value)?,
         "boot_animation" => c.boot_animation = parse_bool_str(key, value)?,
         "audio" => c.audio = parse_bool_str(key, value)?,
+        "quick_boot" => c.quick_boot = parse_bool_str(key, value)?,
         "camera_front" => {
             c.camera_front = crate::media::validate_camera_mode(value)
                 .map_err(Error::InvalidInput)?;

@@ -513,7 +513,7 @@
         <div class="brand-mark" aria-hidden="true">d</div>
         <div>
           <div class="brand-title">droidlet</div>
-          <div class="brand-sub">v1.3.0 · Pure Rust</div>
+          <div class="brand-sub">v2.0.0 · Pure Rust</div>
         </div>
       </div>
 
@@ -620,11 +620,11 @@
           </div>
           <div class="row">
             <div class="row-title">Guest Runner</div>
-            <div class="row-val ok">WHPX Micro-VMM + bzImage loader</div>
+            <div class="row-val ok">64-bit WHPX VMM + bzImage + AOSP</div>
           </div>
           <div class="row">
             <div class="row-title">CLI Command</div>
-            <div class="row-val mono">droidlet vm-selftest</div>
+            <div class="row-val mono">droidlet vm-selftest64</div>
           </div>
         </div>
       </section>
@@ -634,6 +634,13 @@
         <div class="header">
           <h1>Instances</h1>
           <button class="btn btn-primary" id="btn-create">Create Instance</button>
+        </div>
+
+        <div class="section-label">Drag &amp; Drop APK Installer</div>
+        <div class="card pad-card" id="apk-drop" style="border-style:dashed; text-align:center; padding:24px 16px; cursor:pointer;">
+          <div class="row-title" style="font-weight:600;">Drop an .apk here or click to choose</div>
+          <div class="row-sub" id="apk-drop-status" style="margin-top:6px;">Pure-Rust ABI inspection (arm64-v8a / x86_64) + instant adb install</div>
+          <input type="file" id="apk-file-input" accept=".apk" hidden />
         </div>
 
         <div class="section-label">Sparse Profiles</div>
@@ -648,11 +655,17 @@
         </div>
 
         <div class="section-label">Attached ADB Devices</div>
-        <div class="card pad-card" style="text-align:center; padding: 36px 20px;">
-          <div class="row-title" style="font-weight:600;">No devices connected</div>
+        <div class="card pad-card" style="text-align:center; padding: 28px 20px;">
+          <div class="row-title" style="font-weight:600;">Live Device Tools</div>
           <div class="row-sub" style="margin-top:6px;">
-            Connect an Android phone over USB or Wi-Fi debugging, then run <span class="mono">droidlet devices</span>.
+            Capture a live PNG screen or tail recent logcat lines from your connected emulator/phone.
           </div>
+          <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap; margin-top:14px;">
+            <button class="btn btn-tinted" id="btn-live-shot">Capture Screen</button>
+            <button class="btn btn-tinted" id="btn-live-logcat">Refresh Logcat</button>
+          </div>
+          <img id="live-screen-img" alt="Live Android screenshot" hidden style="max-width:240px; border-radius:14px; margin:16px auto 0; border:1px solid var(--separator); display:block;" />
+          <pre id="live-logcat" hidden style="text-align:left; margin:16px 0 0; padding:12px; border-radius:12px; background:var(--fill-2); font-family:var(--font-mono); font-size:0.72rem; max-height:220px; overflow:auto; white-space:pre-wrap;"></pre>
         </div>
       </section>
 
@@ -769,6 +782,7 @@
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <button class="btn btn-primary" style="min-height:40px; padding:0 14px; font-size:0.8125rem;" data-start="${i.name}">Launch Android</button>
+            <button class="btn btn-tinted" style="min-height:40px; padding:0 12px; font-size:0.8125rem;" data-stop="${i.name}">Stop</button>
             <button class="btn btn-tinted" style="min-height:40px; padding:0 12px; font-size:0.8125rem;" data-cam="${i.name}" data-cam-cur="${i.camera_back || "webcam0"}">Switch Cam</button>
             <button class="btn btn-destructive" style="min-height:40px;" data-remove="${i.name}">Remove</button>
           </div>
@@ -788,6 +802,14 @@
           } else {
             showToast(data.error || "No AVD installed yet — see setup steps");
           }
+        });
+      });
+      list.querySelectorAll("[data-stop]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const name = btn.dataset.stop;
+          if (!liveApi) return showToast(`Run 'droidlet serve' to stop '${name}'`);
+          const res = await fetch(`/api/instances/stop?name=${encodeURIComponent(name)}`, { method: "POST" });
+          showToast(res.ok ? `Stopped '${name}'` : `Could not stop '${name}' (not running?)`);
         });
       });
       list.querySelectorAll("[data-cam]").forEach(btn => {
@@ -842,14 +864,60 @@
 
     document.getElementById("btn-diagnostics").addEventListener("click", async () => {
       if (liveApi) {
-        const res = await fetch("/api/selftest", { method: "POST" });
+        const res = await fetch("/api/selftest64", { method: "POST" });
         if (res.ok) {
           const data = await res.json();
           showToast(`${data.backend}: "${data.serial_output}" in ${(data.elapsed_us / 1000).toFixed(2)} ms`);
           return;
         }
       }
-      showToast("WHPX partition probe passed (preview)");
+      showToast("64-bit WHPX long-mode check ready (preview)");
+    });
+
+    // Drag-and-drop APK inspect + install
+    const dropZone = document.getElementById("apk-drop");
+    const fileInput = document.getElementById("apk-file-input");
+    const dropStatus = document.getElementById("apk-drop-status");
+    async function uploadApk(file) {
+      if (!file) return;
+      if (!liveApi) {
+        dropStatus.textContent = `Selected ${file.name} (${fmtBytes(file.size)}) — run 'droidlet serve' to inspect & install.`;
+        return;
+      }
+      dropStatus.textContent = `Inspecting & installing ${file.name}…`;
+      const res = await fetch("/api/apk/upload?install=1", { method: "POST", body: file });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.report) {
+        const abis = data.report.abis.length ? data.report.abis.join(", ") : "pure Java/Kotlin";
+        dropStatus.textContent = `${file.name}: ${data.report.compatibility} (${abis}, ${data.report.dex_count} DEX) · ${data.installed ? "Installed!" : (data.message || "Inspected only")}`;
+        showToast(data.installed ? `Installed ${file.name}` : `Inspected ${file.name}`);
+      } else {
+        dropStatus.textContent = data.error || "APK upload failed";
+      }
+    }
+    dropZone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => uploadApk(fileInput.files[0]));
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.style.borderColor = "var(--accent)"; });
+    dropZone.addEventListener("dragleave", () => { dropZone.style.borderColor = "var(--separator)"; });
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.style.borderColor = "var(--separator)";
+      if (e.dataTransfer.files.length) uploadApk(e.dataTransfer.files[0]);
+    });
+
+    document.getElementById("btn-live-shot").addEventListener("click", () => {
+      if (!liveApi) return showToast("Run 'droidlet serve' for live screenshots");
+      const img = document.getElementById("live-screen-img");
+      img.hidden = false;
+      img.src = `/api/screencap?t=${Date.now()}`;
+      showToast("Captured live screen");
+    });
+    document.getElementById("btn-live-logcat").addEventListener("click", async () => {
+      if (!liveApi) return showToast("Run 'droidlet serve' for live logcat");
+      const pre = document.getElementById("live-logcat");
+      const res = await fetch("/api/logcat?lines=60");
+      pre.hidden = false;
+      pre.textContent = res.ok ? await res.text() : "No device connected.";
     });
 
     document.getElementById("btn-refresh-devices").addEventListener("click", async () => {

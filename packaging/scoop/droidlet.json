@@ -1,0 +1,24 @@
+{
+  "version": "2.0.0",
+  "description": "Lightweight Android emulator runner, Linux bzImage loader & 64-bit WHPX/KVM/HVF micro-VMM in pure Rust.",
+  "homepage": "https://github.com/Arhan-w/droidlet",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Arhan-w/droidlet/releases/download/v2.0.0/droidlet-windows-x86_64.zip",
+      "hash": "ebc560a5b00d31e49e8b27109e14e3beb08aff4ca3cffdc05bdb85ca604577ac"
+    }
+  },
+  "bin": "droidlet.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Arhan-w/droidlet/releases/download/v$version/droidlet-windows-x86_64.zip",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  }
+}

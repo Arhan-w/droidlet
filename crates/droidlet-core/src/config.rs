@@ -106,6 +106,7 @@ pub struct InstanceConfig {
     pub camera_front: String,
     pub camera_back: String,
     pub audio: bool,
+    pub quick_boot: bool,
     pub network_speed: String,
     pub created_unix_secs: u64,
 }
@@ -133,6 +134,7 @@ impl InstanceConfig {
             camera_front: "emulated".to_string(),
             camera_back: "webcam0".to_string(),
             audio: true,
+            quick_boot: true,
             network_speed: "full".to_string(),
             created_unix_secs,
         }
@@ -206,6 +208,7 @@ impl InstanceConfig {
              camera_front = \"{}\"\n\
              camera_back = \"{}\"\n\
              audio = {}\n\
+             quick_boot = {}\n\
              network_speed = \"{}\"\n\
              created_unix_secs = {}\n",
             self.name,
@@ -226,6 +229,7 @@ impl InstanceConfig {
             self.camera_front,
             self.camera_back,
             self.audio,
+            self.quick_boot,
             self.network_speed,
             self.created_unix_secs,
         )
@@ -269,6 +273,7 @@ impl InstanceConfig {
                 "camera_front" => cfg.camera_front = val.to_string(),
                 "camera_back" => cfg.camera_back = val.to_string(),
                 "audio" => cfg.audio = parse_bool(key, val, line_no)?,
+                "quick_boot" => cfg.quick_boot = parse_bool(key, val, line_no)?,
                 "network_speed" => cfg.network_speed = val.to_string(),
                 "created_unix_secs" => cfg.created_unix_secs = parse_num(key, val, line_no)?,
                 _ => {

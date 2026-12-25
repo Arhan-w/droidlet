@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.3.x` | Yes |
+| `2.0.x` | Yes |
+| `1.3.x` | Maintenance (upgrade to `2.0.x`) |
 | `1.2.x` | Maintenance (upgrade to `1.3.x`) |
 | `1.1.x` | Maintenance (upgrade to `1.2.x`) |
 | `1.0.x` | Maintenance (upgrade to `1.1.x`) |

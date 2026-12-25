@@ -5,6 +5,7 @@
 //! (`--bind 0.0.0.0`) with live JSON APIs backed by `droidlet-core`.
 
 use droidlet_core::adb;
+use droidlet_core::apk;
 use droidlet_core::config::Preset;
 use droidlet_core::doctor::run_doctor;
 use droidlet_core::input::{list_saved_keymaps, KeymapProfile};
@@ -45,21 +46,79 @@ pub fn serve(bind: &str, port: u16) -> Result<()> {
 }
 
 fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut buf = [0u8; 8192];
-    let n = stream.read(&mut buf)?;
-    if n == 0 {
-        return Ok(());
-    }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let Some(first_line) = req.lines().next() else {
+    let mut header_buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let header_end = loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(());
+        }
+        header_buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_bytes(&header_buf, b"\r\n\r\n") {
+            break pos;
+        }
+        if header_buf.len() > 65_536 {
+            return Ok(());
+        }
+    };
+
+    let head = String::from_utf8_lossy(&header_buf[..header_end]);
+    let Some(first_line) = head.lines().next() else {
         return Ok(());
     };
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("/");
-
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
-    let (status, content_type, body) = route(method, path, query);
+
+    // Handle binary APK upload for drag-and-drop inspect + install (max 150 MiB).
+    let (status, content_type, body): (&'static str, &'static str, Vec<u8>) =
+        if method == "POST" && path == "/api/apk/upload" {
+            let content_len = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            if content_len == 0 || content_len > 150 * 1024 * 1024 {
+                (
+                    "400 Bad Request",
+                    "application/json",
+                    b"{\"error\":\"invalid APK upload size (1B..150MiB)\"}".to_vec(),
+                )
+            } else {
+                let mut payload = header_buf[header_end + 4..].to_vec();
+                while payload.len() < content_len {
+                    let remaining = content_len - payload.len();
+                    let to_read = remaining.min(tmp.len());
+                    let n = stream.read(&mut tmp[..to_read])?;
+                    if n == 0 {
+                        break;
+                    }
+                    payload.extend_from_slice(&tmp[..n]);
+                }
+                payload.truncate(content_len);
+                handle_apk_upload(&payload, query)
+            }
+        } else if method == "GET" && path == "/api/screencap" {
+            let serial = query_param(query, "serial");
+            let sdk = adb::discover_sdk();
+            match adb::screencap_bytes(&sdk, serial.as_deref()) {
+                Ok(png) => ("200 OK", "image/png", png),
+                Err(e) => {
+                    let (_, _, s) = err_json("400 Bad Request", &e);
+                    ("400 Bad Request", "application/json", s.into_bytes())
+                }
+            }
+        } else {
+            let (st, ct, s) = route(method, path, query);
+            (st, ct, s.into_bytes())
+        };
 
     let header = format!(
         "HTTP/1.1 {status}\r\n\
@@ -71,8 +130,49 @@ fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
         body.len()
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(body.as_bytes())?;
+    stream.write_all(&body)?;
     stream.flush()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn handle_apk_upload(data: &[u8], query: &str) -> (&'static str, &'static str, Vec<u8>) {
+    let report = match apk::inspect_apk_bytes(data) {
+        Ok(r) => r,
+        Err(e) => {
+            let (_, _, s) = err_json("400 Bad Request", &e);
+            return ("400 Bad Request", "application/json", s.into_bytes());
+        }
+    };
+    let should_install = query_param(query, "install").as_deref() == Some("1");
+    let mut installed = false;
+    let mut install_msg = String::new();
+    if should_install {
+        let tmp_apk = std::env::temp_dir().join("droidlet_upload.apk");
+        if std::fs::write(&tmp_apk, data).is_ok() {
+            let sdk = adb::discover_sdk();
+            let serial = query_param(query, "serial");
+            match adb::install_apk(&sdk, serial.as_deref(), &tmp_apk) {
+                Ok(m) => {
+                    installed = true;
+                    install_msg = m;
+                }
+                Err(e) => {
+                    install_msg = e.to_string();
+                }
+            }
+            let _ = std::fs::remove_file(&tmp_apk);
+        }
+    }
+    let body = format!(
+        "{{\"report\":{},\"installed\":{},\"message\":\"{}\"}}",
+        report.to_json(),
+        installed,
+        json_esc(&install_msg)
+    );
+    ("200 OK", "application/json", body.into_bytes())
 }
 
 fn route(method: &str, path: &str, query: &str) -> (&'static str, &'static str, String) {
@@ -197,6 +297,32 @@ fn route(method: &str, path: &str, query: &str) -> (&'static str, &'static str, 
             Ok(res) => ("200 OK", "application/json", res.to_json()),
             Err(e) => err_json("500 Internal Server Error", &e),
         },
+        ("POST", "/api/selftest64") => match vmm::run_longmode_selftest() {
+            Ok(res) => ("200 OK", "application/json", res.to_json()),
+            Err(e) => err_json("500 Internal Server Error", &e),
+        },
+        ("POST", "/api/instances/stop") => {
+            let port = query_param(query, "name")
+                .and_then(|n| load_instance(&n).ok())
+                .map(|i| if i.config.adb_port % 2 == 1 { i.config.adb_port.saturating_sub(1) } else { i.config.adb_port })
+                .unwrap_or(5554);
+            let sdk = adb::discover_sdk();
+            match adb::stop_emulator(&sdk, port) {
+                Ok(m) => ("200 OK", "application/json", format!("{{\"stopped\":true,\"port\":{port},\"message\":\"{}\"}}", json_esc(&m))),
+                Err(e) => err_json("400 Bad Request", &e),
+            }
+        }
+        ("GET", "/api/logcat") => {
+            let lines = query_param(query, "lines")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(80);
+            let serial = query_param(query, "serial");
+            let sdk = adb::discover_sdk();
+            match adb::logcat_tail(&sdk, serial.as_deref(), lines) {
+                Ok(text) => ("200 OK", "text/plain; charset=utf-8", text),
+                Err(e) => err_json("400 Bad Request", &e),
+            }
+        }
         ("GET", "/api/instances") => match list_instances() {
             Ok(items) => {
                 let rows: Vec<String> = items

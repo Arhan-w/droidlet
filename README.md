@@ -10,9 +10,9 @@
 <p>
   <a href="https://github.com/Arhan-w/droidlet/releases/latest"><img src="https://img.shields.io/github/v/release/Arhan-w/droidlet?color=0974df&style=flat-square&label=release" alt="Latest release" /></a>
   <a href="https://github.com/Arhan-w/droidlet/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Arhan-w/droidlet/release.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
-  <img src="https://img.shields.io/badge/binary-499.5%20KiB-30d158?style=flat-square" alt="Binary size 499.5 KiB" />
+  <img src="https://img.shields.io/badge/binary-618%20KiB-30d158?style=flat-square" alt="Binary size 618 KiB" />
   <img src="https://img.shields.io/badge/dependencies-0%20crates-ff9f0a?style=flat-square" alt="Zero external crates" />
-  <img src="https://img.shields.io/badge/WHPX%20boot-8.31%20ms-0a84ff?style=flat-square" alt="WHPX boot 8.31 ms" />
+  <img src="https://img.shields.io/badge/64--bit%20WHPX-9.21%20ms-0a84ff?style=flat-square" alt="64-bit WHPX boot 9.21 ms" />
   <a href="LICENSE-MIT"><img src="https://img.shields.io/github/license/Arhan-w/droidlet?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -141,6 +141,13 @@ droidlet gui   # Windows native HIG UI (on macOS/Linux: open ui/index.html)
 > codesign --force --sign - --entitlements entitlements/droidlet.entitlements target/release/droidlet
 > ```
 
+### Package Manager Manifests (`packaging/`)
+
+- **Scoop (Windows):** `packaging/scoop/droidlet.json`
+- **WinGet (Windows):** `packaging/winget/Arhan.droidlet.yaml`
+- **Homebrew (macOS / Linux):** `packaging/homebrew/droidlet.rb`
+- **crates.io:** run `cargo login` then `cargo publish -p droidlet-core && cargo publish -p droidlet`
+
 ### Option B — Build from source
 
 Requires **Rust 1.75+** — zero external crates, zero C toolchain required.
@@ -160,7 +167,10 @@ cargo build --release --bin droidlet
 | Command | Description |
 | --- | --- |
 | `droidlet doctor [--json] [--probe-vm]` | Report OS, CPU, RAM, free disk, WHPX/KVM status, Android SDK & recommended preset |
-| `droidlet vm-selftest [--json]` | Boot real x86 guest in WHPX via emulated NS16550A UART (`IN`/`OUT`/`HLT`) or probe KVM v12 |
+| `droidlet vm-selftest [--json]` | Boot real 16-bit guest in WHPX via emulated NS16550A UART (`IN`/`OUT`/`HLT`) or probe KVM/HVF |
+| `droidlet vm-selftest64 [--json]` | Boot real **64-bit IA-32e Long-Mode `x86_64` guest** in WHPX (4-level page tables + GDT + COM1) |
+| `droidlet setup [--sdk-dir PATH] [--dry-run]` | One-command lean AOSP emulator & webcam-enabled AVD setup |
+| `droidlet stop [name]` | Stop a running Android emulator cleanly |
 | `droidlet vm-boot <bzImage> [options]` | Validate Linux `HdrS` `bzImage`, build E820 map & 4 KiB `boot_params` zero-page |
 | `droidlet bench [--iters N] [--json]` | Benchmark sparse 1 GiB disk creation & WHPX/KVM/HVF boot min/median/max latency |
 

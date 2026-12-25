@@ -241,8 +241,8 @@ pub fn run_logcat(sdk: &SdkInfo, serial: Option<&str>, filter: &[String]) -> Res
     Ok(status.code().unwrap_or(1))
 }
 
-/// Captures a live PNG screenshot from a connected Android device via `adb exec-out screencap -p`.
-pub fn screencap(sdk: &SdkInfo, serial: Option<&str>, output_path: &Path) -> Result<u64> {
+/// Captures a live PNG screenshot into memory via `adb exec-out screencap -p`.
+pub fn screencap_bytes(sdk: &SdkInfo, serial: Option<&str>) -> Result<Vec<u8>> {
     let adb = require_adb(sdk)?;
     let mut cmd = Command::new(adb);
     if let Some(s) = serial {
@@ -251,21 +251,54 @@ pub fn screencap(sdk: &SdkInfo, serial: Option<&str>, output_path: &Path) -> Res
     cmd.args(["exec-out", "screencap", "-p"]);
     let out = cmd.output()?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = String::from_utf8_lossy(&output_stderr_safe(&out.stderr));
         return Err(Error::Adb(format!("screencap failed: {}", stderr.trim())));
     }
     if out.stdout.len() < 8 || &out.stdout[0..8] != b"\x89PNG\r\n\x1a\n" {
         return Err(Error::Adb(
-            "screencap did not return valid PNG data (check device connection/unlock state)".into(),
+            "screencap did not return valid PNG data (check device state)".into(),
         ));
     }
+    Ok(out.stdout)
+}
+
+fn output_stderr_safe(bytes: &[u8]) -> &[u8] {
+    bytes
+}
+
+/// Captures a live PNG screenshot from a connected Android device via `adb exec-out screencap -p`.
+pub fn screencap(sdk: &SdkInfo, serial: Option<&str>, output_path: &Path) -> Result<u64> {
+    let png = screencap_bytes(sdk, serial)?;
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(output_path, &out.stdout)?;
-    Ok(out.stdout.len() as u64)
+    std::fs::write(output_path, &png)?;
+    Ok(png.len() as u64)
+}
+
+/// Returns the last `lines` logcat entries without blocking (`adb logcat -d -t <N>`).
+pub fn logcat_tail(sdk: &SdkInfo, serial: Option<&str>, lines: usize) -> Result<String> {
+    let adb = require_adb(sdk)?;
+    let n = lines.clamp(1, 500).to_string();
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.args(["logcat", "-d", "-t", &n]);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Adb(format!("logcat failed: {}", stderr.trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Stops a running Android emulator cleanly via `adb -s emulator-<console_port> emu kill`.
+pub fn stop_emulator(sdk: &SdkInfo, console_port: u16) -> Result<String> {
+    let serial = format!("emulator-{console_port}");
+    emu_control(sdk, Some(&serial), &["kill"])
 }
 
 /// Forwards a host TCP port to a device TCP port via `adb forward`.
@@ -328,7 +361,6 @@ pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> 
         cfg.cpus.to_string(),
         "-port".to_string(),
         console_port.to_string(),
-        "-no-snapshot-save".to_string(),
         "-netdelay".to_string(),
         "none".to_string(),
         "-netspeed".to_string(),
@@ -338,6 +370,12 @@ pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> 
         "-camera-back".to_string(),
         cfg.camera_back.clone(),
     ];
+    if cfg.quick_boot {
+        args.push("-snapshot".to_string());
+        args.push(format!("droidlet-{}", cfg.name));
+    } else {
+        args.push("-no-snapshot-save".to_string());
+    }
     if !cfg.audio {
         args.push("-no-audio".to_string());
     }
