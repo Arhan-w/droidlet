@@ -4,36 +4,51 @@
 pub fn print_help() {
     println!(
         "\
-droidlet {} — ultra-light Android emulator runner & dev toolkit
+droidlet {} — ultra-light Android emulator runner, dev toolkit & micro-VMM
 
 USAGE:
     droidlet <COMMAND> [OPTIONS]
 
-COMMANDS:
+SYSTEM & VMM:
     doctor [--json] [--probe-vm]       Check RAM, disk, WHPX/KVM, and Android SDK
-    vm-selftest                        Boot a real x86 guest in WHPX (COM1 serial proof)
+    vm-selftest [--json]               Boot real x86 guest in WHPX via NS16550A UART
+    vm-boot <bzImage> [options]        Inspect/plan Linux kernel boot & E820 zero-page
+        --initrd <path>                       Optional initramfs path
+        --cmdline <str>                       Kernel command line (default: console=ttyS0)
+        --ram <MB>                            Guest RAM size (default: 512)
+        --inspect                             Validate header & memory layout only
+
+INSTANCES:
     create <name> [options]            Create a sparse, low-footprint instance
         --preset <ultra-light|dev|balanced>   (default: ultra-light)
-        --ram <MB>                            Override guest RAM
-        --disk <MB>                           Override sparse disk size
-        --cpus <N>                            Override vCPU count
-        --res <WxH>                           Display size (e.g. 720x1280)
-        --dpi <N>                             Display density
+        --ram <MB>  --disk <MB>  --cpus <N>   Override resource limits
+        --res <WxH> --dpi <N>                 Display size & density
         --gpu <auto|host|software|off>        GPU mode
-        --api <N>                             Target Android API level
-        --image <path>                        Optional base system/boot image
+        --api <N>   --image <path>            Android API level & base image
         --headless                            Disable display window
-    list                               List all instances and actual disk usage
+    list [--json]                      List all instances and actual disk usage
     inspect <name>                     Inspect instance config and disk header
+    config <name> <key> <value>        Update a validated config key
+    clone <src> <dst>                  Clone config into a fresh sparse instance
+    snapshot <save|list|restore> ...   Manage lightweight instance snapshots
     remove <name>                      Delete an instance and its overlay disk
     start <name> [--avd <name>] [--dry-run]
                                        Launch via lean emulator/QEMU backend
-    devices                            List connected adb devices
+
+ANDROID DEV & INPUT:
+    devices [--json]                   List connected adb devices
     apk install <path> [-s <serial>]   Install an APK via adb
+    screencap <out.png> [-s <serial>]  Capture a live PNG screenshot via adb
+    forward <local> <remote> [-s <s>]  Forward a TCP port via adb
     shell [-s <serial>] <args...>      Run an adb shell command
     logcat [-s <serial>] [filters...]  Stream adb logcat
     keymap init [dev|wasd]             Save a starter keymap profile JSON
-    gui                                Open the lightweight native status window
+    keymap list                        List saved keymap profiles
+    keymap send <dev|wasd> <key> [--size WxH] [-s <serial>]
+                                       Inject a mapped touch/key event via adb
+
+UI & META:
+    gui                                Open the Apple HIG–inspired native Win32 UI
     version                            Print version
     help                               Print this help message
 ",

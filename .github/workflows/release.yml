@@ -46,11 +46,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}","README.md","LICENSE-MIT" -DestinationPath "${{ matrix.archive }}"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}","README.md","LICENSE-MIT","ui/index.html" -DestinationPath "${{ matrix.archive }}"
+          $hash = (Get-FileHash "${{ matrix.archive }}" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ matrix.archive }}" | Set-Content -Encoding ascii "${{ matrix.archive }}.sha256"
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html
+          sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
       - uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.archive }}
+          files: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256

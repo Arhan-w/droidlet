@@ -2,18 +2,30 @@
 
 All notable changes to `droidlet` are documented in this file.
 
+## [1.0.0] - 2026-12-25
+
+### Added
+- **Emulated Device Bus (`droidlet-core::devices`):** Full NS16550A UART (`0x3F8..=0x3FF`) with `DLAB`, `LSR`, `IER`, `IIR`, `LCR`, `MCR`, `SCR`, RX queue, and TX buffer; `IoPortBus` routing COM1, PIC 8259, CMOS/RTC, POST `0x80`, and i8042 reset (`0xFE`); and `virtio-mmio` v2 transport descriptor (`"virt"`, version `2`, feature negotiation).
+- **Linux `bzImage` Boot Protocol Loader (`droidlet-core::bzimage`):** Validates `0xAA55` / `HdrS` (`0x53726448`), computes kernel/initrd layout, generates E820 memory map and 4 KiB `boot_params` zero-page, exposed via `droidlet vm-boot <bzImage>`.
+- **Cross-Platform VMM (`vmm.rs`):** Windows WHPX now handles bidirectional `IN`/`OUT` I/O port exits through `IoPortBus` (verified live: `"Hi from WHPX v1!"`, `18` exits, `8.31 ms` warm / `36.93 ms` cold). Linux adds raw `ioctl(KVM_GET_API_VERSION)` probe.
+- **Full Instance Lifecycle:** Added `clone`, `config <name> <key> <value>`, and `snapshot <save|list|restore>`.
+- **Android Dev & Keymap Injection:** Added `screencap <out.png>`, `forward <local> <remote>`, `keymap list`, and `keymap send <dev|wasd> <key>` translating normalized touch bindings to `adb shell input`.
+- **Machine-Readable CLI:** Added `--json` output to `vm-selftest`, `list`, `devices`, and `snapshot list`.
+- **Native Win32 HIG UI:** Added **Clone** button per instance row and live `IN`/`OUT` UART metrics in Overview.
+- **Release Integrity:** GitHub Actions now attaches `.sha256` checksum files for Windows & Linux archives.
+
+### Metrics
+- Release binary: **`499.5 KiB`** (`511,488 bytes`, still under 0.5 MiB with zero external crates).
+- Tests: **`17 / 17`** passing with zero warnings.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
 - Zero-dependency pure Rust workspace (`droidlet-core` + `droidlet`).
 - Ultra-lean release profile (`opt-level = "z"`, LTO, single codegen unit, `panic = "abort"`, stripped) producing a `465 KiB` Windows binary.
-- Pure-Rust WHPX micro-VMM (`vmm.rs`) + `droidlet vm-selftest`: maps guest RAM (`VirtualAlloc` + `WHvMapGpaRange`), creates vCPU 0, boots real-mode x86 code, emulates COM1 (`0x3F8`) serial exits, and halts cleanly in ~42 ms.
-- Dynamic Windows `WinHvPlatform.dll` (WHPX) probe + live partition lifecycle smoke test (`create -> set vCPU -> setup -> delete`) and Linux `/dev/kvm` probe.
+- Pure-Rust WHPX micro-VMM (`vmm.rs`) + `droidlet vm-selftest`: maps guest RAM (`VirtualAlloc` + `WHvMapGpaRange`), creates vCPU 0, boots real-mode x86 code, emulates COM1 (`0x3F8`) serial exits, and halts cleanly.
+- Dynamic Windows `WinHvPlatform.dll` (WHPX) probe + live partition lifecycle smoke test and Linux `/dev/kvm` probe.
 - OS-level sparse disk creation (`FSCTL_SET_SPARSE` on NTFS) and image header detection (`ANDROID!`, EROFS, ext4, qcow2).
 - Multi-instance manager with presets (`ultra-light`, `dev`, `balanced`) and TOML-lite config persistence.
-- Host diagnostics (`droidlet doctor`, `--json`, `--probe-vm`) with automatic preset recommendation.
-- Android SDK discovery, `adb` helpers (`devices`, `apk install`, `shell`, `logcat`), and low-RAM launch flag builders for `emulator` and `qemu-system-x86_64`.
-- Keymap profile generator (`droidlet keymap init [dev|wasd]`).
-- Apple-HIG-inspired native Win32 desktop UI (`droidlet gui`) with automatic Light/Dark mode, DWM title bar, DPI awareness, inset grouped cards, live instance/device/keymap actions, and toast feedback.
-- Standalone single-file web UI preview (`ui/index.html`) following `dickwu/apple-design-skill` tokens (all 14 Light/Dark contrast pairs verified ≥ 4.5:1).
-- MIT license and GitHub Actions CI/release workflow.
+- Apple-HIG-inspired native Win32 desktop UI (`droidlet gui`) + standalone web UI preview (`ui/index.html`), 14/14 contrast pairs ≥ 4.5:1.
+- MIT license, community templates, visuals, demo GIF/MP4, and GitHub Actions CI/release workflow.

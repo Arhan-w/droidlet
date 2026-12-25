@@ -114,6 +114,185 @@ pub fn remove_instance(name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Snapshot metadata saved under `<instance>/snapshots/<tag>/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub tag: String,
+    pub dir: PathBuf,
+    pub created_unix_secs: u64,
+    pub config_bytes: u64,
+}
+
+/// Clones an existing instance's configuration into a new lightweight instance
+/// with its own fresh sparse userdata disk and unique ADB port.
+pub fn clone_instance(src_name: &str, dst_name: &str) -> Result<Instance> {
+    let src = load_instance(src_name)?;
+    let port = next_available_adb_port();
+    create_instance(dst_name, src.config.preset, |c| {
+        c.ram_mb = src.config.ram_mb;
+        c.disk_mb = src.config.disk_mb;
+        c.cpus = src.config.cpus;
+        c.width = src.config.width;
+        c.height = src.config.height;
+        c.dpi = src.config.dpi;
+        c.gpu = src.config.gpu;
+        c.android_api = src.config.android_api;
+        c.adb_port = port;
+        c.base_image = src.config.base_image.clone();
+        c.headless = src.config.headless;
+        c.enable_zram = src.config.enable_zram;
+        c.boot_animation = src.config.boot_animation;
+    })
+}
+
+/// Updates a single validated key in an instance's `instance.toml`.
+pub fn update_config_key(name: &str, key: &str, value: &str) -> Result<InstanceConfig> {
+    let mut inst = load_instance(name)?;
+    let c = &mut inst.config;
+    match key {
+        "ram_mb" => {
+            c.ram_mb = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid ram_mb".into()))?
+        }
+        "disk_mb" => {
+            c.disk_mb = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid disk_mb".into()))?
+        }
+        "cpus" => {
+            c.cpus = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid cpus".into()))?
+        }
+        "width" => {
+            c.width = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid width".into()))?
+        }
+        "height" => {
+            c.height = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid height".into()))?
+        }
+        "dpi" => {
+            c.dpi = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid dpi".into()))?
+        }
+        "adb_port" => {
+            c.adb_port = value
+                .parse()
+                .map_err(|_| Error::InvalidInput("invalid adb_port".into()))?
+        }
+        "gpu" => c.gpu = value.parse()?,
+        "preset" => c.preset = value.parse()?,
+        "headless" => c.headless = parse_bool_str(key, value)?,
+        "enable_zram" => c.enable_zram = parse_bool_str(key, value)?,
+        "boot_animation" => c.boot_animation = parse_bool_str(key, value)?,
+        "base_image" => {
+            c.base_image = if value.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(value))
+            };
+        }
+        other => {
+            return Err(Error::InvalidInput(format!(
+                "unknown or immutable config key '{other}'"
+            )));
+        }
+    }
+    c.validate()?;
+    fs::write(inst.dir.join("instance.toml"), c.to_toml())?;
+    Ok(inst.config)
+}
+
+fn parse_bool_str(key: &str, value: &str) -> Result<bool> {
+    match value {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(Error::InvalidInput(format!(
+            "invalid boolean for '{key}': {value} (expected true/false)"
+        ))),
+    }
+}
+
+/// Saves a lightweight configuration & metadata snapshot for `name`.
+pub fn save_snapshot(name: &str, tag: &str) -> Result<SnapshotInfo> {
+    validate_instance_name(tag)?;
+    let inst = load_instance(name)?;
+    let snap_dir = inst.dir.join("snapshots").join(tag);
+    if snap_dir.exists() {
+        return Err(Error::AlreadyExists(format!(
+            "snapshot '{tag}' already exists for instance '{name}'"
+        )));
+    }
+    fs::create_dir_all(&snap_dir)?;
+    let toml = inst.config.to_toml();
+    let cfg_path = snap_dir.join("instance.toml");
+    fs::write(&cfg_path, &toml)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    fs::write(snap_dir.join("meta.txt"), format!("{now}\n"))?;
+    Ok(SnapshotInfo {
+        tag: tag.to_string(),
+        dir: snap_dir,
+        created_unix_secs: now,
+        config_bytes: toml.len() as u64,
+    })
+}
+
+/// Lists snapshots saved for an instance sorted by tag name.
+pub fn list_snapshots(name: &str) -> Result<Vec<SnapshotInfo>> {
+    let inst = load_instance(name)?;
+    let root = inst.dir.join("snapshots");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() && path.join("instance.toml").is_file() {
+            let tag = entry.file_name().to_string_lossy().to_string();
+            let config_bytes = fs::metadata(path.join("instance.toml"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let created_unix_secs = fs::read_to_string(path.join("meta.txt"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            items.push(SnapshotInfo {
+                tag,
+                dir: path,
+                created_unix_secs,
+                config_bytes,
+            });
+        }
+    }
+    items.sort_by(|a, b| a.tag.cmp(&b.tag));
+    Ok(items)
+}
+
+/// Restores an instance's `instance.toml` from a saved snapshot.
+pub fn restore_snapshot(name: &str, tag: &str) -> Result<InstanceConfig> {
+    validate_instance_name(tag)?;
+    let inst = load_instance(name)?;
+    let snap_cfg = inst.dir.join("snapshots").join(tag).join("instance.toml");
+    if !snap_cfg.is_file() {
+        return Err(Error::NotFound(format!(
+            "snapshot '{tag}' not found for instance '{name}'"
+        )));
+    }
+    let raw = fs::read_to_string(&snap_cfg)?;
+    let cfg = InstanceConfig::from_toml(&raw)?;
+    fs::write(inst.dir.join("instance.toml"), cfg.to_toml())?;
+    Ok(cfg)
+}
+
 /// Assigns the next unused even/odd adb port starting from `5555`.
 pub fn next_available_adb_port() -> u16 {
     let used: Vec<u16> = list_instances()
@@ -173,6 +352,22 @@ mod tests {
 
         let list = list_instances().expect("list failed");
         assert_eq!(list.len(), 1);
+
+        let updated = update_config_key("test-dev", "ram_mb", "768").expect("config update failed");
+        assert_eq!(updated.ram_mb, 768);
+
+        let snap = save_snapshot("test-dev", "clean").expect("snapshot save failed");
+        assert_eq!(snap.tag, "clean");
+        assert_eq!(list_snapshots("test-dev").unwrap().len(), 1);
+
+        update_config_key("test-dev", "ram_mb", "1024").unwrap();
+        let restored = restore_snapshot("test-dev", "clean").expect("snapshot restore failed");
+        assert_eq!(restored.ram_mb, 768);
+
+        let cloned = clone_instance("test-dev", "test-clone").expect("clone failed");
+        assert_eq!(cloned.config.ram_mb, 768);
+        assert_ne!(cloned.config.adb_port, restored.adb_port);
+        remove_instance("test-clone").expect("remove clone failed");
 
         remove_instance("test-dev").expect("remove failed");
         assert!(list_instances().unwrap().is_empty());

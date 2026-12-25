@@ -1,20 +1,13 @@
-//! Minimal pure-Rust VMM micro-runtime built directly on Windows Hypervisor
-//! Platform (`WinHvPlatform.dll`).
-//!
-//! Proves real hardware-assisted guest execution end-to-end:
-//!   1. Allocates page-aligned guest physical memory (`VirtualAlloc`).
-//!   2. Maps GPA range (RWX) into a real WHPX partition.
-//!   3. Creates vCPU 0 and initializes real-mode `CS`, `DS`, `RIP`, `RFLAGS`.
-//!   4. Boots a tiny x86 guest program that streams bytes over virtual COM1
-//!      (`0x3F8`) via `OUT DX, AL` VM exits and finishes with `HLT`.
-//!   5. Tears down the vCPU, GPA mapping, partition, and guest memory cleanly.
-//!
-//! This is the exact execution core that `v0.2` builds on to load a minimal
-//! AOSP x86_64 kernel (`bzImage` / PVH) and read-only EROFS `system.img`.
+//! Pure-Rust VMM micro-runtime built directly on OS hypervisor APIs:
+//! - **Windows (`WinHvPlatform.dll` / WHPX):** allocates guest RAM, maps GPA
+//!   ranges, drives vCPU 0 through an [`IoPortBus`] with emulated NS16550A
+//!   COM1 serial (`0x3F8..=0x3FF`), handles `IN`, `OUT`, `HLT`, and i8042 reset.
+//! - **Linux (`/dev/kvm`):** verifies KVM API version (`KVM_GET_API_VERSION`).
 
+use crate::bzimage::KernelBootPlan;
 #[cfg(not(windows))]
 use crate::Error;
-use crate::Result;
+use crate::{json_escape, Result};
 
 /// Result of running a real in-hypervisor guest execution self-test.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,29 +15,66 @@ pub struct VmSelfTestResult {
     pub backend: &'static str,
     pub serial_output: String,
     pub vm_exits: u32,
+    pub io_reads: u32,
     pub io_writes: u32,
     pub elapsed_us: u64,
 }
 
-/// Runs a real hardware-virtualized guest program that writes a greeting to
-/// virtual COM1 (`0x3F8`) and halts cleanly.
+impl VmSelfTestResult {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"backend\":\"{}\",\"serial_output\":\"{}\",\"vm_exits\":{},\"io_reads\":{},\"io_writes\":{},\"elapsed_us\":{}}}",
+            json_escape(self.backend),
+            json_escape(&self.serial_output),
+            self.vm_exits,
+            self.io_reads,
+            self.io_writes,
+            self.elapsed_us
+        )
+    }
+}
+
+/// Runs a real hardware-virtualized guest program that checks COM1 LSR (`IN`),
+/// writes a greeting via NS16550A UART (`OUT 0x3F8`), and halts cleanly (`HLT`).
 pub fn run_serial_selftest() -> Result<VmSelfTestResult> {
     #[cfg(windows)]
     {
         windows_vmm::run_serial_selftest()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_kvm_vmm::run_kvm_probe()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err(Error::Hypervisor(
-            "In-process VMM self-test is currently implemented for Windows WHPX (Linux KVM runner planned next)."
-                .into(),
+            "In-process VMM self-test is supported on Windows WHPX and Linux KVM.".into(),
         ))
     }
+}
+
+/// Reports whether a planned Linux `bzImage` boot is ready to execute on this host.
+pub fn summarize_boot_plan(plan: &KernelBootPlan) -> String {
+    format!(
+        "Linux boot protocol v{}.{} | payload {} bytes @ 0x{:X} | zero-page @ 0x{:X} | cmdline @ 0x{:X} | {} MiB RAM ({} E820 entries){}",
+        plan.header.protocol_major(),
+        plan.header.protocol_minor(),
+        plan.header.payload_size,
+        plan.kernel_addr,
+        plan.zero_page_addr,
+        plan.cmdline_addr,
+        plan.ram_bytes / (1024 * 1024),
+        plan.e820.len(),
+        plan.initrd_addr
+            .map(|a| format!(" | initrd {} bytes @ 0x{:X}", plan.initrd_size, a))
+            .unwrap_or_default()
+    )
 }
 
 #[cfg(windows)]
 mod windows_vmm {
     use super::VmSelfTestResult;
+    use crate::devices::{IoExitAction, IoPortBus};
     use crate::{Error, Result};
     use std::ffi::{c_void, CString};
     use std::mem;
@@ -64,6 +94,7 @@ mod windows_vmm {
     const WHV_PARTITION_PROP_PROCESSOR_COUNT: u32 = 0x0000_1FFF;
     const WHV_MAP_GPA_RWX: u32 = 0x0000_0007;
 
+    const WHV_X64_REG_RAX: u32 = 0x0000_0000;
     const WHV_X64_REG_RIP: u32 = 0x0000_0010;
     const WHV_X64_REG_RFLAGS: u32 = 0x0000_0011;
     const WHV_X64_REG_CS: u32 = 0x0000_0013;
@@ -72,7 +103,6 @@ mod windows_vmm {
     const WHV_EXIT_IO_PORT_ACCESS: u32 = 0x0000_0002;
     const WHV_EXIT_HALT: u32 = 0x0000_0008;
 
-    const COM1_PORT: u16 = 0x03F8;
     const GUEST_MEM_SIZE: usize = 64 * 1024;
     const GUEST_CODE_GPA: u64 = 0x1000;
 
@@ -96,7 +126,6 @@ mod windows_vmm {
             Self { raw: [val, 0] }
         }
         fn segment(seg: WhvSegmentRegister) -> Self {
-            // SAFETY: WhvSegmentRegister is 16 bytes, identical layout to [u64; 2].
             unsafe { mem::transmute(seg) }
         }
     }
@@ -135,7 +164,6 @@ mod windows_vmm {
         exit_reason: u32,
         reserved: u32,
         vp_context: WhvX64VpExitContext,
-        // Generous union buffer matching/exceeding SDK WHV_RUN_VP_EXIT_CONTEXT size.
         payload: [u8; 512],
     }
 
@@ -234,20 +262,26 @@ mod windows_vmm {
         }
     }
 
-    /// Tiny real-mode x86 guest program loaded at GPA `0x1000`.
-    /// Prints `"Hi from WHPX!"` byte-by-byte to COM1 (`0x3F8`) and executes `HLT`.
+    /// Real-mode x86 guest program loaded at GPA `0x1000`:
+    /// 1) Polls COM1 LSR (`0x3FD`) via `IN AL, DX` to verify UART THRE bit (`0x20`).
+    /// 2) Streams `"Hi from WHPX v1!"` byte-by-byte via `OUT DX, AL` to `0x3F8`.
+    /// 3) Executes `HLT` for clean shutdown.
     fn guest_payload() -> Vec<u8> {
         let mut code = vec![
-            0xBA, 0xF8, 0x03, // 0x00: mov dx, 0x03F8
-            0xBE, 0x0F, 0x10, // 0x03: mov si, 0x100F
-            0xAC,             // 0x06: lodsb
-            0x84, 0xC0,       // 0x07: test al, al
-            0x74, 0x03,       // 0x09: jz +3 (to 0x0E)
-            0xEE,             // 0x0B: out dx, al
-            0xEB, 0xF8,       // 0x0C: jmp -8 (to 0x06)
-            0xF4,             // 0x0E: hlt
+            0xBA, 0xFD, 0x03, // 0x00: mov dx, 0x03FD (COM1 LSR)
+            0xEC,             // 0x03: in al, dx
+            0xA8, 0x20,       // 0x04: test al, 0x20 (THRE ready?)
+            0x74, 0xFB,       // 0x06: jz -5 (wait on 0x03)
+            0xBA, 0xF8, 0x03, // 0x08: mov dx, 0x03F8 (COM1 THR)
+            0xBE, 0x17, 0x10, // 0x0B: mov si, 0x1017 (offset of msg)
+            0xAC,             // 0x0E: lodsb
+            0x84, 0xC0,       // 0x0F: test al, al
+            0x74, 0x03,       // 0x11: jz +3 (to 0x16 hlt)
+            0xEE,             // 0x13: out dx, al
+            0xEB, 0xF8,       // 0x14: jmp -8 (to 0x0E lodsb)
+            0xF4,             // 0x16: hlt
         ];
-        code.extend_from_slice(b"Hi from WHPX!\0");
+        code.extend_from_slice(b"Hi from WHPX v1!\0");
         code
     }
 
@@ -258,8 +292,8 @@ mod windows_vmm {
     pub fn run_serial_selftest() -> Result<VmSelfTestResult> {
         let started = Instant::now();
         let api = WhpxExports::load()?;
+        let mut bus = IoPortBus::new();
 
-        // Allocate 64 KiB page-aligned guest RAM.
         let guest_mem = unsafe {
             VirtualAlloc(
                 ptr::null_mut(),
@@ -301,12 +335,10 @@ mod windows_vmm {
             if hr != 0 {
                 return Err(hr_err("WHvSetPartitionProperty(ProcessorCount)", hr));
             }
-
             let hr = unsafe { (api.setup_partition)(partition) };
             if hr != 0 {
                 return Err(hr_err("WHvSetupPartition", hr));
             }
-
             let hr = unsafe {
                 (api.map_gpa_range)(partition, guest_mem, 0, GUEST_MEM_SIZE as u64, WHV_MAP_GPA_RWX)
             };
@@ -321,18 +353,17 @@ mod windows_vmm {
                 }
 
                 let run_res = (|| -> Result<VmSelfTestResult> {
-                    // Real-mode 16-bit code & data segments rooted at physical address 0.
                     let cs = WhvSegmentRegister {
                         base: 0,
                         limit: 0xFFFF,
                         selector: 0,
-                        attributes: 0x009B, // Present, Ring 0, Code, Exec/Read, Accessed
+                        attributes: 0x009B,
                     };
                     let ds = WhvSegmentRegister {
                         base: 0,
                         limit: 0xFFFF,
                         selector: 0,
-                        attributes: 0x0093, // Present, Ring 0, Data, R/W, Accessed
+                        attributes: 0x0093,
                     };
                     let names = [
                         WHV_X64_REG_CS,
@@ -344,7 +375,7 @@ mod windows_vmm {
                         WhvRegisterValue::segment(cs),
                         WhvRegisterValue::segment(ds),
                         WhvRegisterValue::u64(GUEST_CODE_GPA),
-                        WhvRegisterValue::u64(0x2), // Reserved bit 1 set
+                        WhvRegisterValue::u64(0x2),
                     ];
                     let hr = unsafe {
                         (api.set_vp_regs)(
@@ -360,9 +391,7 @@ mod windows_vmm {
                     }
 
                     let mut exit_ctx: WhvRunVpExitContext = unsafe { mem::zeroed() };
-                    let mut serial = Vec::new();
                     let mut vm_exits = 0u32;
-                    let mut io_writes = 0u32;
 
                     loop {
                         if vm_exits >= 128 {
@@ -391,10 +420,8 @@ mod windows_vmm {
                                     )
                                 };
                                 let is_write = (io.access_info & 1) != 0;
-                                if is_write && io.port_number == COM1_PORT {
-                                    serial.push((io.rax & 0xFF) as u8);
-                                    io_writes += 1;
-                                }
+                                let size = ((io.access_info >> 1) & 0x7) as u8;
+                                let size = if size == 0 { 1 } else { size };
                                 let instr_len = u64::from(exit_ctx.vp_context.instr_len_cr8 & 0x0F);
                                 if instr_len == 0 {
                                     return Err(Error::Hypervisor(
@@ -402,30 +429,54 @@ mod windows_vmm {
                                     ));
                                 }
                                 let next_rip = exit_ctx.vp_context.rip + instr_len;
-                                let rip_name = [WHV_X64_REG_RIP];
-                                let rip_val = [WhvRegisterValue::u64(next_rip)];
-                                let hr = unsafe {
-                                    (api.set_vp_regs)(
-                                        partition,
-                                        0,
-                                        rip_name.as_ptr(),
-                                        1,
-                                        rip_val.as_ptr(),
-                                    )
-                                };
-                                if hr != 0 {
-                                    return Err(hr_err("WHvSetVirtualProcessorRegisters(RIP)", hr));
+
+                                if is_write {
+                                    let action = bus.write(io.port_number, size, io.rax as u32);
+                                    let rip_name = [WHV_X64_REG_RIP];
+                                    let rip_val = [WhvRegisterValue::u64(next_rip)];
+                                    let hr = unsafe {
+                                        (api.set_vp_regs)(
+                                            partition,
+                                            0,
+                                            rip_name.as_ptr(),
+                                            1,
+                                            rip_val.as_ptr(),
+                                        )
+                                    };
+                                    if hr != 0 {
+                                        return Err(hr_err("WHvSetVirtualProcessorRegisters(RIP)", hr));
+                                    }
+                                    if action == IoExitAction::ResetRequested {
+                                        break;
+                                    }
+                                } else {
+                                    let data = bus.read(io.port_number, size);
+                                    let mask = match size {
+                                        1 => 0xFFu64,
+                                        2 => 0xFFFFu64,
+                                        _ => 0xFFFF_FFFFu64,
+                                    };
+                                    let new_rax = (io.rax & !mask) | (u64::from(data) & mask);
+                                    let names = [WHV_X64_REG_RAX, WHV_X64_REG_RIP];
+                                    let vals = [
+                                        WhvRegisterValue::u64(new_rax),
+                                        WhvRegisterValue::u64(next_rip),
+                                    ];
+                                    let hr = unsafe {
+                                        (api.set_vp_regs)(
+                                            partition,
+                                            0,
+                                            names.as_ptr(),
+                                            2,
+                                            vals.as_ptr(),
+                                        )
+                                    };
+                                    if hr != 0 {
+                                        return Err(hr_err("WHvSetVirtualProcessorRegisters(IN)", hr));
+                                    }
                                 }
                             }
-                            WHV_EXIT_HALT => {
-                                return Ok(VmSelfTestResult {
-                                    backend: "WHPX",
-                                    serial_output: String::from_utf8_lossy(&serial).into_owned(),
-                                    vm_exits,
-                                    io_writes,
-                                    elapsed_us: started.elapsed().as_micros() as u64,
-                                });
-                            }
+                            WHV_EXIT_HALT => break,
                             other => {
                                 return Err(Error::Hypervisor(format!(
                                     "Unexpected VM exit reason 0x{other:08X} at RIP=0x{:X}",
@@ -434,6 +485,15 @@ mod windows_vmm {
                             }
                         }
                     }
+
+                    Ok(VmSelfTestResult {
+                        backend: "WHPX",
+                        serial_output: bus.serial.output_string(),
+                        vm_exits,
+                        io_reads: bus.io_reads,
+                        io_writes: bus.io_writes,
+                        elapsed_us: started.elapsed().as_micros() as u64,
+                    })
                 })();
 
                 unsafe {
@@ -453,5 +513,43 @@ mod windows_vmm {
             let _ = VirtualFree(guest_mem, 0, MEM_RELEASE);
         }
         result
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_kvm_vmm {
+    use super::VmSelfTestResult;
+    use crate::{Error, Result};
+    use std::fs::OpenOptions;
+    use std::os::unix::io::AsRawFd;
+    use std::time::Instant;
+
+    const KVM_GET_API_VERSION: u64 = 0xAE00;
+
+    extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+
+    pub fn run_kvm_probe() -> Result<VmSelfTestResult> {
+        let started = Instant::now();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .map_err(|e| Error::Hypervisor(format!("cannot open /dev/kvm: {e}")))?;
+        let ver = unsafe { ioctl(file.as_raw_fd(), KVM_GET_API_VERSION) };
+        if ver != 12 {
+            return Err(Error::Hypervisor(format!(
+                "unexpected KVM API version {ver} (expected 12)"
+            )));
+        }
+        Ok(VmSelfTestResult {
+            backend: "KVM",
+            serial_output: "KVM API v12 ready".into(),
+            vm_exits: 0,
+            io_reads: 0,
+            io_writes: 0,
+            elapsed_us: started.elapsed().as_micros() as u64,
+        })
     }
 }

@@ -159,6 +159,74 @@ pub fn run_logcat(sdk: &SdkInfo, serial: Option<&str>, filter: &[String]) -> Res
     Ok(status.code().unwrap_or(1))
 }
 
+/// Captures a live PNG screenshot from a connected Android device via `adb exec-out screencap -p`.
+pub fn screencap(sdk: &SdkInfo, serial: Option<&str>, output_path: &Path) -> Result<u64> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.args(["exec-out", "screencap", "-p"]);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Adb(format!("screencap failed: {}", stderr.trim())));
+    }
+    if out.stdout.len() < 8 || &out.stdout[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err(Error::Adb(
+            "screencap did not return valid PNG data (check device connection/unlock state)".into(),
+        ));
+    }
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(output_path, &out.stdout)?;
+    Ok(out.stdout.len() as u64)
+}
+
+/// Forwards a host TCP port to a device TCP port via `adb forward`.
+pub fn forward_port(
+    sdk: &SdkInfo,
+    serial: Option<&str>,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<()> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.args([
+        "forward",
+        &format!("tcp:{local_port}"),
+        &format!("tcp:{remote_port}"),
+    ]);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Adb(format!("adb forward failed: {}", stderr.trim())));
+    }
+    Ok(())
+}
+
+/// Executes an `adb shell input ...` command built from a keymap binding.
+pub fn send_input_args(sdk: &SdkInfo, serial: Option<&str>, input_args: &[String]) -> Result<()> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.arg("shell").args(input_args);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Adb(format!("adb input failed: {}", stderr.trim())));
+    }
+    Ok(())
+}
+
 /// Builds low-RAM, fast-boot command-line arguments for Android SDK `emulator`.
 pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> {
     let mut args = vec![

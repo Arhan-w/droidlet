@@ -172,6 +172,76 @@ impl KeymapProfile {
         fs::write(&path, self.to_json())?;
         Ok(path)
     }
+
+    /// Translates a bound key name into `adb shell input ...` arguments for a display size.
+    pub fn to_adb_input_args(&self, key_name: &str, width: u32, height: u32) -> Result<Vec<String>> {
+        let binding = self
+            .bindings
+            .iter()
+            .find(|b| b.key.eq_ignore_ascii_case(key_name))
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "key '{key_name}' not found in keymap '{}'",
+                    self.name
+                ))
+            })?;
+        Ok(match binding.action {
+            TouchAction::Tap { x, y } => vec![
+                "input".into(),
+                "tap".into(),
+                ((x * width as f32).round() as u32).to_string(),
+                ((y * height as f32).round() as u32).to_string(),
+            ],
+            TouchAction::Swipe {
+                x1,
+                y1,
+                x2,
+                y2,
+                duration_ms,
+            } => vec![
+                "input".into(),
+                "swipe".into(),
+                ((x1 * width as f32).round() as u32).to_string(),
+                ((y1 * height as f32).round() as u32).to_string(),
+                ((x2 * width as f32).round() as u32).to_string(),
+                ((y2 * height as f32).round() as u32).to_string(),
+                duration_ms.to_string(),
+            ],
+            TouchAction::Dpad {
+                center_x,
+                center_y,
+                ..
+            } => vec![
+                "input".into(),
+                "tap".into(),
+                ((center_x * width as f32).round() as u32).to_string(),
+                ((center_y * height as f32).round() as u32).to_string(),
+            ],
+            TouchAction::Back => vec!["input".into(), "keyevent".into(), "4".into()],
+            TouchAction::Home => vec!["input".into(), "keyevent".into(), "3".into()],
+        })
+    }
+}
+
+/// Lists saved keymap JSON filenames inside `<data_dir>/keymaps`.
+pub fn list_saved_keymaps() -> Vec<String> {
+    let dir = data_dir().join("keymaps");
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                p.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 #[cfg(test)]
@@ -185,5 +255,18 @@ mod tests {
         assert!(json.contains("\"name\": \"wasd-lite\""));
         assert!(json.contains("\"type\":\"dpad\""));
         assert!(json.contains("\"key\":\"Space\""));
+    }
+
+    #[test]
+    fn translates_bindings_to_adb_input_args() {
+        let dev = KeymapProfile::default_dev();
+        assert_eq!(
+            dev.to_adb_input_args("Escape", 720, 1280).unwrap(),
+            vec!["input", "keyevent", "4"]
+        );
+        assert_eq!(
+            dev.to_adb_input_args("Enter", 720, 1280).unwrap(),
+            vec!["input", "tap", "360", "640"]
+        );
     }
 }

@@ -16,7 +16,8 @@ pub fn open_status_window() -> Result<(), String> {
     use droidlet_core::vmm;
     use droidlet_core::input::KeymapProfile;
     use droidlet_core::instance::{
-        create_instance, list_instances, next_available_adb_port, remove_instance, Instance,
+        clone_instance, create_instance, list_instances, next_available_adb_port, remove_instance,
+        Instance,
     };
     use std::ffi::{c_void, CString};
     use std::mem;
@@ -375,6 +376,7 @@ pub fn open_status_window() -> Result<(), String> {
         SwitchTab(Tab),
         RunDiagnostics,
         CreateInstance,
+        CloneInstance(String),
         RemoveInstance(String),
         RefreshDevices,
         SaveKeymapDev,
@@ -1265,6 +1267,24 @@ pub fn open_status_window() -> Result<(), String> {
                 hdc,
                 state,
                 Rect::new(
+                    cx + cw - state.px(172),
+                    ry + (row_h - state.px(28)) / 2,
+                    state.px(68),
+                    state.px(28),
+                ),
+                "Clone",
+                fonts.caption,
+                p.fill_2,
+                p.bg_hover,
+                p.label,
+                Some(p.separator),
+                HitAction::CloneInstance(inst.config.name.clone()),
+            );
+
+            draw_button(
+                hdc,
+                state,
+                Rect::new(
                     cx + cw - state.px(96),
                     ry + (row_h - state.px(28)) / 2,
                     state.px(80),
@@ -1519,13 +1539,18 @@ pub fn open_status_window() -> Result<(), String> {
                         state.vm_probe_text = Some((
                             true,
                             format!(
-                                "{} booted guest -> \"{}\" ({} exits, {:.2} ms)",
-                                vm.backend, vm.serial_output, vm.vm_exits, ms
+                                "{} -> \"{}\" ({} exits: {} IN / {} OUT, {:.2} ms)",
+                                vm.backend,
+                                vm.serial_output,
+                                vm.vm_exits,
+                                vm.io_reads,
+                                vm.io_writes,
+                                ms
                             ),
                         ));
                         state.show_toast(
                             hwnd,
-                            format!("WHPX guest booted in {:.2} ms", ms),
+                            format!("{} guest booted in {:.2} ms", vm.backend, ms),
                         );
                     }
                     Err(e) => {
@@ -1561,6 +1586,28 @@ pub fn open_status_window() -> Result<(), String> {
                         );
                     }
                     Err(e) => state.show_toast(hwnd, format!("Create failed: {e}")),
+                }
+            }
+            HitAction::CloneInstance(src) => {
+                let existing: Vec<String> =
+                    state.instances.iter().map(|i| i.config.name.clone()).collect();
+                let mut idx = 2;
+                let dst = loop {
+                    let cand = format!("{src}-{idx}");
+                    if !existing.contains(&cand) {
+                        break cand;
+                    }
+                    idx += 1;
+                };
+                match clone_instance(&src, &dst) {
+                    Ok(inst) => {
+                        state.instances = list_instances().unwrap_or_default();
+                        state.show_toast(
+                            hwnd,
+                            format!("Cloned '{}' -> '{}'", src, inst.config.name),
+                        );
+                    }
+                    Err(e) => state.show_toast(hwnd, format!("Clone failed: {e}")),
                 }
             }
             HitAction::RemoveInstance(name) => match remove_instance(&name) {

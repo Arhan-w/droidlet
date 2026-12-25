@@ -2,7 +2,9 @@
 //! emulator runner and developer toolkit written in pure Rust.
 
 pub mod adb;
+pub mod bzimage;
 pub mod config;
+pub mod devices;
 pub mod doctor;
 pub mod hypervisor;
 pub mod image;
