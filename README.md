@@ -49,6 +49,16 @@ Inspired by the ultra-tiny native footprint philosophy of tools like **TailRemot
 
 ---
 
+## 📱 Live Android 14 Running in `droidlet`
+
+Real captures from `droidlet-lite` running on **Windows 11 · 4 GB RAM · Intel Core i5-3210M** (WHPX + `swiftshader_indirect` + `Lenovo EasyCamera` `webcam0` + visible boot animation), installing and running a real debug APK via `droidlet apk install`:
+
+<div align="center">
+  <img src="docs/assets/android-live-showcase.png" alt="Live Android 14 running inside droidlet — boot progress, app drawer, APK installed, and live app UI" width="100%" />
+</div>
+
+---
+
 ## 🎬 Demo
 
 <div align="center">
