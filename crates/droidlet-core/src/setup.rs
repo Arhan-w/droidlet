@@ -7,7 +7,7 @@ use crate::adb;
 use crate::{Error, Result};
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Options controlling lean Android emulator + AVD setup.
@@ -106,6 +106,7 @@ pub fn find_jdk17_home() -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
+        use std::path::Path;
         for base in [
             r"D:\java17",
             r"C:\Program Files\Eclipse Adoptium",

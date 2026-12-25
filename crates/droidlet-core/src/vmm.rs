@@ -5,7 +5,7 @@
 //! - **Linux (`/dev/kvm`):** verifies KVM API version (`KVM_GET_API_VERSION`).
 
 use crate::bzimage::KernelBootPlan;
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(windows))]
 use crate::Error;
 use crate::{json_escape, Result};
 
