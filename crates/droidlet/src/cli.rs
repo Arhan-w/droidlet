@@ -13,6 +13,7 @@ SYSTEM & VMM:
     doctor [--json] [--probe-vm]       Check RAM, disk, WHPX/KVM, and Android SDK
     vm-selftest [--json]               Boot real x86 guest in WHPX via NS16550A UART
     vm-boot <bzImage> [options]        Inspect/plan Linux kernel boot & E820 zero-page
+    bench [--iters N] [--json]         Benchmark sparse disk & WHPX/KVM/HVF boot latency
         --initrd <path>                       Optional initramfs path
         --cmdline <str>                       Kernel command line (default: console=ttyS0)
         --ram <MB>                            Guest RAM size (default: 512)
@@ -38,6 +39,7 @@ INSTANCES:
 ANDROID DEV & INPUT:
     devices [--json]                   List connected adb devices
     apk install <path> [-s <serial>]   Install an APK via adb
+    apk inspect <path> [--json]        Inspect APK ABIs, DEX count & x86_64 readiness
     screencap <out.png> [-s <serial>]  Capture a live PNG screenshot via adb
     forward <local> <remote> [-s <s>]  Forward a TCP port via adb
     shell [-s <serial>] <args...>      Run an adb shell command
@@ -49,6 +51,7 @@ ANDROID DEV & INPUT:
 
 UI & META:
     gui                                Open the Apple HIG–inspired native Win32 UI
+    serve [--bind IP] [--port 7788]    Serve live Control Center UI (LAN / Tailscale)
     version                            Print version
     help                               Print this help message
 ",

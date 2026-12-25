@@ -152,6 +152,7 @@ cargo build --release --bin droidlet
 | `droidlet doctor [--json] [--probe-vm]` | Report OS, CPU, RAM, free disk, WHPX/KVM status, Android SDK & recommended preset |
 | `droidlet vm-selftest [--json]` | Boot real x86 guest in WHPX via emulated NS16550A UART (`IN`/`OUT`/`HLT`) or probe KVM v12 |
 | `droidlet vm-boot <bzImage> [options]` | Validate Linux `HdrS` `bzImage`, build E820 map & 4 KiB `boot_params` zero-page |
+| `droidlet bench [--iters N] [--json]` | Benchmark sparse 1 GiB disk creation & WHPX/KVM/HVF boot min/median/max latency |
 
 ### Instance Lifecycle
 | Command | Description |
@@ -172,6 +173,7 @@ cargo build --release --bin droidlet
 | --- | --- |
 | `droidlet devices [--json]` | List connected `adb` devices |
 | `droidlet apk install <path> [-s <serial>]` | Install or reinstall an APK via `adb` |
+| `droidlet apk inspect <path> [--json]` | Pure-Rust APK inspector: native ABIs (`arm64-v8a`/`x86_64`), DEX count, compatibility verdict |
 | `droidlet screencap <out.png> [-s <serial>]` | Capture a live PNG screenshot via `adb` |
 | `droidlet forward <local> <remote> [-s <serial>]` | Forward a TCP port via `adb` |
 | `droidlet shell [-s <serial>] <args...>` | Run an `adb shell` command |
@@ -180,6 +182,7 @@ cargo build --release --bin droidlet
 | `droidlet keymap list` | List saved keymap profiles |
 | `droidlet keymap send <dev\|wasd> <key> [--size WxH]` | Inject a mapped touch/key event via `adb shell input` |
 | `droidlet gui` | Open the native Win32 Apple HIG–inspired desktop UI |
+| `droidlet serve [--bind IP] [--port 7788]` | **TailRemote-style** embedded Control Center web server + live JSON API (Windows/Linux/macOS/LAN/Tailscale) |
 
 ---
 

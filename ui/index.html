@@ -513,7 +513,7 @@
         <div class="brand-mark" aria-hidden="true">d</div>
         <div>
           <div class="brand-title">droidlet</div>
-          <div class="brand-sub">v1.1.0 · Pure Rust</div>
+          <div class="brand-sub">v1.2.0 · Pure Rust</div>
         </div>
       </div>
 
@@ -747,8 +747,14 @@
         </div>
       `).join("");
       list.querySelectorAll("[data-remove]").forEach(btn => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const name = btn.dataset.remove;
+          if (liveApi) {
+            await fetch(`/api/instances/delete?name=${encodeURIComponent(name)}`, { method: "POST" });
+            await syncLiveState();
+            showToast(`Removed instance '${name}'`);
+            return;
+          }
           instances = instances.filter(x => x.name !== name);
           renderInstances();
           showToast(`Removed instance '${name}'`);
@@ -756,28 +762,104 @@
       });
     }
 
-    document.getElementById("btn-create").addEventListener("click", () => {
+    document.getElementById("btn-create").addEventListener("click", async () => {
       let n = 1;
       while (instances.some(i => i.name === `app-${n}`)) n++;
+      const name = `app-${n}`;
+      if (liveApi) {
+        const res = await fetch(`/api/instances?name=${encodeURIComponent(name)}&preset=${encodeURIComponent(selectedPreset)}`, { method: "POST" });
+        if (res.ok) {
+          await syncLiveState();
+          showToast(`Created '${name}' (${selectedPreset})`);
+          return;
+        }
+      }
       const ram = selectedPreset === "balanced" ? 2048 : selectedPreset === "dev" ? 1024 : 512;
       const cpu = selectedPreset === "balanced" ? 4 : selectedPreset === "dev" ? 2 : 1;
       const virtual = selectedPreset === "balanced" ? "4.00 GiB" : selectedPreset === "dev" ? "2.00 GiB" : "1.00 GiB";
-      instances.push({ name: `app-${n}`, preset: selectedPreset, ram, cpu, used: "0 B", virtual, port: 5555 + (n - 1) * 2 });
+      instances.push({ name, preset: selectedPreset, ram, cpu, used: "0 B", virtual, port: 5555 + (n - 1) * 2 });
       renderInstances();
-      showToast(`Created 'app-${n}' (${ram} MiB RAM, sparse disk)`);
+      showToast(`Created '${name}' (${ram} MiB RAM, sparse disk)`);
     });
 
-    document.getElementById("btn-diagnostics").addEventListener("click", () => {
+    document.getElementById("btn-diagnostics").addEventListener("click", async () => {
+      if (liveApi) {
+        const res = await fetch("/api/selftest", { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          showToast(`${data.backend}: "${data.serial_output}" in ${(data.elapsed_us / 1000).toFixed(2)} ms`);
+          return;
+        }
+      }
       showToast("WHPX partition probe passed (preview)");
     });
 
-    document.getElementById("btn-refresh-devices").addEventListener("click", () => {
+    document.getElementById("btn-refresh-devices").addEventListener("click", async () => {
+      if (liveApi) {
+        await syncLiveState();
+        showToast("ADB devices refreshed");
+        return;
+      }
       showToast("0 adb devices attached (preview)");
     });
 
     document.querySelectorAll("[data-keymap]").forEach(btn => {
-      btn.addEventListener("click", () => showToast(`Saved ${btn.dataset.keymap}.json (preview)`));
+      btn.addEventListener("click", async () => {
+        const k = btn.dataset.keymap;
+        if (liveApi) {
+          const tmpl = k.includes("wasd") ? "wasd" : "dev";
+          const res = await fetch(`/api/keymaps/init?template=${tmpl}`, { method: "POST" });
+          if (res.ok) {
+            showToast(`Saved ${k}.json`);
+            return;
+          }
+        }
+        showToast(`Saved ${k}.json (preview)`);
+      });
     });
+
+    let liveApi = false;
+    function fmtBytes(b) {
+      if (!b) return "0 B";
+      if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GiB";
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + " MiB";
+      return b + " B";
+    }
+    async function syncLiveState() {
+      const [instRes, devRes] = await Promise.all([
+        fetch("/api/instances").catch(() => null),
+        fetch("/api/devices").catch(() => null)
+      ]);
+      if (instRes && instRes.ok) {
+        const rows = await instRes.json();
+        instances = rows.map(r => ({
+          name: r.name,
+          preset: r.preset,
+          ram: r.ram_mb,
+          cpu: r.cpus,
+          used: fmtBytes(r.allocated_bytes),
+          virtual: fmtBytes(r.virtual_bytes),
+          port: r.adb_port
+        }));
+        renderInstances();
+      }
+      if (devRes && devRes.ok) {
+        const devs = await devRes.json();
+        const badge = document.getElementById("nav-count-devices");
+        if (badge) badge.textContent = String(devs.length);
+      }
+    }
+    (async () => {
+      if (location.protocol.startsWith("http")) {
+        try {
+          const h = await fetch("/api/health");
+          if (h.ok) {
+            liveApi = true;
+            await syncLiveState();
+          }
+        } catch {}
+      }
+    })();
 
     renderInstances();
   </script>

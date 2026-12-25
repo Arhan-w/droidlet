@@ -2,6 +2,13 @@
 
 All notable changes to `droidlet` are documented in this file.
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **TailRemote-Style Embedded Control Center (`droidlet serve`):** Zero-dependency HTTP server (`std::net::TcpListener`) serving the Apple HIG web UI directly from inside the binary on `127.0.0.1:7788` (or `--bind 0.0.0.0` over LAN/Tailscale), with live JSON APIs (`/api/health`, `/api/doctor`, `/api/selftest`, `/api/instances`, `/api/instances/clone`, `/api/instances/delete`, `/api/devices`, `/api/keymaps`, `/api/keymaps/init`). Works cross-platform on Windows, Linux, and macOS!
+- **Pure-Rust APK Inspector (`droidlet apk inspect <path.apk> [--json]`):** Reads ZIP central directory records without external crates to report compressed/uncompressed size, `classes*.dex` count, manifest/resources presence, native ABIs (`arm64-v8a`, `x86_64`, etc.), and immediate emulator compatibility verdict (`native-x86_64`, `pure-java-kotlin`, `arm-only`).
+- **Built-in Benchmark Suite (`droidlet bench [--iters N] [--json]`):** Measures real sparse `1 GiB` disk creation + min/median/max hypervisor guest boot latency.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

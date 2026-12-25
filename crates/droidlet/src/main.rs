@@ -1,7 +1,10 @@
 mod cli;
+mod server;
 mod win_gui;
 
 use droidlet_core::adb;
+use droidlet_core::apk;
+use droidlet_core::bench;
 use droidlet_core::bzimage;
 use droidlet_core::config::{GpuMode, Preset};
 use droidlet_core::doctor::run_doctor;
@@ -31,6 +34,8 @@ fn main() -> ExitCode {
         "doctor" => cmd_doctor(&args[1..]),
         "vm-selftest" => cmd_vm_selftest(&args[1..]),
         "vm-boot" => cmd_vm_boot(&args[1..]),
+        "bench" => cmd_bench(&args[1..]),
+        "serve" => cmd_serve(&args[1..]),
         "create" => cmd_create(&args[1..]),
         "list" | "ls" => cmd_list(&args[1..]),
         "inspect" | "info" => cmd_inspect(&args[1..]),
@@ -581,23 +586,119 @@ fn cmd_devices(args: &[String]) -> droidlet_core::Result<()> {
     Ok(())
 }
 
-fn cmd_apk(args: &[String]) -> droidlet_core::Result<()> {
-    if args.first().map(String::as_str) != Some("install") {
-        return Err(Error::InvalidInput(
-            "usage: droidlet apk install <path.apk> [-s <serial>]".into(),
-        ));
+fn cmd_bench(args: &[String]) -> droidlet_core::Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let mut iters = 5usize;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--iters" {
+            let v = next_val(args, &mut i, "--iters")?;
+            iters = v
+                .parse::<usize>()
+                .map_err(|_| Error::InvalidInput("invalid --iters".into()))?;
+        }
+        i += 1;
     }
-    let Some(apk_path) = args.get(1) else {
-        return Err(Error::InvalidInput("missing APK file path".into()));
-    };
-    let mut serial = None;
-    if args.get(2).map(String::as_str) == Some("-s") {
-        serial = args.get(3).map(String::as_str);
+    let r = bench::run_bench(iters)?;
+    if json {
+        println!("{}", r.to_json());
+        return Ok(());
     }
-    let sdk = adb::discover_sdk();
-    let out = adb::install_apk(&sdk, serial, &PathBuf::from(apk_path))?;
-    println!("{out}");
+    println!("droidlet benchmark (v{})", env!("CARGO_PKG_VERSION"));
+    println!(
+        "  Sparse 1 GiB disk : {} allocated in {:.2} ms",
+        format_bytes(r.sparse_disk_allocated_bytes),
+        r.sparse_disk_create_us as f64 / 1000.0
+    );
+    if r.vm_ok {
+        println!(
+            "  {} guest boot     : min {:.2} ms | median {:.2} ms | max {:.2} ms ({} runs)",
+            r.vm_backend,
+            r.vm_min_us as f64 / 1000.0,
+            r.vm_median_us as f64 / 1000.0,
+            r.vm_max_us as f64 / 1000.0,
+            r.iterations
+        );
+    } else {
+        println!("  VM boot bench     : skipped (hypervisor unavailable/entitlement missing)");
+    }
     Ok(())
+}
+
+fn cmd_serve(args: &[String]) -> droidlet_core::Result<()> {
+    let mut bind = "127.0.0.1".to_string();
+    let mut port: u16 = 7788;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" => bind = next_val(args, &mut i, "--bind")?.to_string(),
+            "--port" => {
+                let v = next_val(args, &mut i, "--port")?;
+                port = v
+                    .parse::<u16>()
+                    .map_err(|_| Error::InvalidInput("invalid --port".into()))?;
+            }
+            flag => return Err(Error::InvalidInput(format!("unknown flag '{flag}'"))),
+        }
+        i += 1;
+    }
+    server::serve(&bind, port)
+}
+
+fn cmd_apk(args: &[String]) -> droidlet_core::Result<()> {
+    match args.first().map(String::as_str) {
+        Some("install") => {
+            let Some(apk_path) = args.get(1) else {
+                return Err(Error::InvalidInput("missing APK file path".into()));
+            };
+            let mut serial = None;
+            if args.get(2).map(String::as_str) == Some("-s") {
+                serial = args.get(3).map(String::as_str);
+            }
+            let sdk = adb::discover_sdk();
+            let out = adb::install_apk(&sdk, serial, &PathBuf::from(apk_path))?;
+            println!("{out}");
+            Ok(())
+        }
+        Some("inspect") => {
+            let Some(apk_path) = args.get(1) else {
+                return Err(Error::InvalidInput(
+                    "usage: droidlet apk inspect <path.apk> [--json]".into(),
+                ));
+            };
+            let json = args.iter().any(|a| a == "--json");
+            let report = apk::inspect_apk_file(&PathBuf::from(apk_path))?;
+            if json {
+                println!("{}", report.to_json());
+                return Ok(());
+            }
+            println!("APK Inspection: {apk_path}");
+            println!(
+                "  Size          : {} compressed / {} uncompressed ({} entries)",
+                format_bytes(report.file_size),
+                format_bytes(report.uncompressed_bytes),
+                report.entry_count
+            );
+            println!(
+                "  Manifest/Res  : AndroidManifest.xml={} | resources.arsc={}",
+                report.has_manifest, report.has_resources
+            );
+            println!("  DEX files     : {}", report.dex_count);
+            println!(
+                "  Native ABIs   : {}",
+                if report.abis.is_empty() {
+                    "none (pure Java/Kotlin)".into()
+                } else {
+                    report.abis.join(", ")
+                }
+            );
+            println!("  Compatibility : {}", report.compatibility);
+            Ok(())
+        }
+        _ => Err(Error::InvalidInput(
+            "usage: droidlet apk <install|inspect> <path.apk> ...".into(),
+        )),
+    }
 }
 
 fn cmd_screencap(args: &[String]) -> droidlet_core::Result<()> {
