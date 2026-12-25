@@ -34,16 +34,16 @@
 
 Inspired by the ultra-tiny native footprint philosophy of tools like **TailRemote**, `droidlet` strips away Electron, Qt, CEF, ad launchers, and eager multi-gigabyte disk images.
 
-| | Typical Desktop Emulators | `droidlet v1.0.0` |
+| | Typical Desktop Emulators | `droidlet v2.0.0` |
 | --- | --- | --- |
-| **Host binary & UI** | 300 MB – 1 GB+ (Qt / Electron / CEF) | **`499.5 KiB`** single native `.exe` |
+| **Host binary & UI** | 300 MB – 1 GB+ (Qt / Electron / CEF) | **`618 KiB`** single native `.exe` (**`314 KiB`** zipped) |
 | **External Rust crates** | Hundreds | **`0`** (pure `std` + dynamic OS APIs) |
 | **Idle host memory** | Hundreds of MB before Android boots | **~2–10 MB** |
 | **Virtual disk overhead** | Multi-GB eager allocation | **OS-sparse files** (`0 B` allocated on NTFS until written) |
-| **Low-RAM hosts (4 GB)** | Struggles & swaps heavily | First-class `ultra-light` preset (`512 MiB`, `1 vCPU`, no boot anim) |
-| **Device bus & boot** | Heavy VirtualBox / QEMU forks | Pure-Rust **NS16550A UART**, `IoPortBus`, `virtio-mmio` v2, **`bzImage` / E820** loader |
+| **Peripherals & dev tools** | Heavy separate plugins | **PC webcam (`webcam0`)**, audio, drag-drop APK, live logcat & screen |
+| **Device bus & boot** | Heavy VirtualBox / QEMU forks | **64-bit Long-Mode WHPX**, `NS16550A`, `virtio-mmio` v2, **`bzImage` / E820** |
+| **64-bit WHPX guest boot** | Seconds–minutes | **`9.21 ms` warm** / **`11.96 ms` cold** (verified live) |
 | **Platforms** | Often Windows-only | **Windows** (WHPX), **Linux** (KVM), **macOS** (Apple Silicon & Intel HVF) |
-| **WHPX guest boot** | Seconds–minutes | **`8.31 ms` warm** / **`36.93 ms` cold** (verified live) |
 
 > **Honest `v1.0.0` scope:** `droidlet v1.0.0` is a complete, zero-dependency, production-grade **Android dev/test runner, instance/snapshot manager, keymap injector, HIG desktop UI, Linux `bzImage` loader, and pure-Rust WHPX/KVM micro-VMM foundation**. For booting full graphical Android OS images today, `droidlet start` drives Android SDK `emulator` or `qemu-system-x86_64` with stripped low-RAM flags, and `droidlet devices / apk / screencap / keymap send` work directly with physical devices. Direct 64-bit long-mode AOSP execution + `gfxstream` GPU passthrough + ARM64 translation are post-1.0 roadmap tracks.
 
@@ -69,19 +69,23 @@ Real captures from `droidlet-lite` running on **Windows 11 · 4 GB RAM · Intel 
   </sub>
 </div>
 
-### Verified live output (`v1.0.0`)
+### Verified live output (`v2.0.0`)
 
 Measured directly on **Windows 11 Pro · Intel Core i5-3210M · 3,995 MiB RAM**:
 
 ```text
-> droidlet.exe vm-selftest
-VM self-test PASSED (WHPX)
-  Guest serial : "Hi from WHPX v1!"
-  VM exits     : 18 (1 IO reads, 16 IO writes)
-  Elapsed      : 36.93 ms
+> droidlet.exe vm-selftest64
+64-bit Long-Mode self-test PASSED (WHPX-x86_64)
+  Guest serial : "Hi from 64-bit WHPX!"
+  VM exits     : 21 (0 IO reads, 20 IO writes)
+  Elapsed      : 11.96 ms (cold) / 9.21 ms (warm)
 
-> droidlet.exe vm-selftest --json
-{"backend":"WHPX","serial_output":"Hi from WHPX v1!","vm_exits":18,"io_reads":1,"io_writes":16,"elapsed_us":8307}
+> droidlet.exe cameras
+PC Webcams (1):
+  webcam0    Lenovo EasyCamera [OK]
+Audio / Mic (2):
+  audio0     Intel(R) Display Audio [OK]
+  audio1     Conexant SmartAudio HD [OK]
 
 > droidlet.exe vm-boot kernel.bzImage --ram 512 --inspect
 bzImage validated & zero-page built:
