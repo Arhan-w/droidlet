@@ -13,13 +13,19 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo build --release --workspace
+      - name: Sign macOS binary (ad-hoc + hypervisor entitlement) & smoke test
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - --entitlements entitlements/droidlet.entitlements target/release/droidlet
+          ./target/release/droidlet version
+          ./target/release/droidlet doctor --json
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -35,6 +41,14 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: droidlet
             archive: droidlet-linux-x86_64.tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin: droidlet
+            archive: droidlet-macos-arm64.tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bin: droidlet
+            archive: droidlet-macos-x86_64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +68,12 @@ jobs:
         run: |
           tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html
           sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+      - name: Sign & Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - --entitlements entitlements/droidlet.entitlements "target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html entitlements/droidlet.entitlements
+          shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
       - uses: softprops/action-gh-release@v2
         with:
           files: |

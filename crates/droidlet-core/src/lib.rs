@@ -74,7 +74,16 @@ pub fn data_dir() -> PathBuf {
             return PathBuf::from(profile).join(".droidlet");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("droidlet");
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
             if !xdg.is_empty() {

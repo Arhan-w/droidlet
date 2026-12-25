@@ -56,13 +56,7 @@ pub fn probe() -> HypervisorStatus {
     }
     #[cfg(target_os = "macos")]
     {
-        HypervisorStatus {
-            kind: HypervisorKind::Hvf,
-            runtime_present: true,
-            available: false,
-            detail: "macOS HVF backend is scheduled for a future release".into(),
-            remediation: Some("Use an attached adb device or Android SDK emulator meanwhile.".into()),
-        }
+        macos_hvf::probe_status()
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -87,7 +81,11 @@ pub fn probe_partition() -> PartitionProbeResult {
     {
         linux_kvm::probe_partition_lifecycle()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_hvf::probe_partition_lifecycle()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         PartitionProbeResult {
             success: false,
@@ -328,6 +326,159 @@ mod windows_whpx {
         PartitionProbeResult {
             success: true,
             detail: "WHPX partition lifecycle OK (create -> 1 vCPU -> setup -> delete)".into(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_hvf {
+    use super::{HypervisorKind, HypervisorStatus, PartitionProbeResult};
+    use std::ffi::{c_char, c_void, CString};
+    use std::mem;
+    use std::path::Path;
+    use std::ptr;
+
+    const RTLD_LAZY: i32 = 1;
+    const HV_DENIED: i32 = 0xFAE9_4007u32 as i32;
+    const HV_UNSUPPORTED: i32 = 0xFAE9_4006u32 as i32;
+
+    extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> i32;
+        fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> i32;
+    }
+
+    fn hv_support_flag() -> Option<bool> {
+        let name = CString::new("kern.hv_support").ok()?;
+        let mut val: i32 = 0;
+        let mut size = mem::size_of::<i32>();
+        // SAFETY: valid C string and writable output buffer.
+        let rc = unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                (&mut val as *mut i32).cast(),
+                &mut size,
+                ptr::null(),
+                0,
+            )
+        };
+        if rc == 0 {
+            Some(val != 0)
+        } else {
+            None
+        }
+    }
+
+    pub fn probe_status() -> HypervisorStatus {
+        let framework_exists =
+            Path::new("/System/Library/Frameworks/Hypervisor.framework").exists();
+        if !framework_exists {
+            return HypervisorStatus {
+                kind: HypervisorKind::Hvf,
+                runtime_present: false,
+                available: false,
+                detail: "Hypervisor.framework not found".into(),
+                remediation: Some("Upgrade macOS to 10.10+ (or macOS 11+ on Apple Silicon).".into()),
+            };
+        }
+
+        match hv_support_flag() {
+            Some(true) => HypervisorStatus {
+                kind: HypervisorKind::Hvf,
+                runtime_present: true,
+                available: true,
+                detail: format!("Hypervisor.framework supported ({})", std::env::consts::ARCH),
+                remediation: None,
+            },
+            Some(false) => HypervisorStatus {
+                kind: HypervisorKind::Hvf,
+                runtime_present: true,
+                available: false,
+                detail: "kern.hv_support returned 0 (virtualization unavailable in this host/VM)".into(),
+                remediation: Some(
+                    "Nested virtualization may be disabled in this macOS VM; run on bare-metal Apple Silicon/Intel Mac."
+                        .into(),
+                ),
+            },
+            None => HypervisorStatus {
+                kind: HypervisorKind::Hvf,
+                runtime_present: true,
+                available: false,
+                detail: "Could not query kern.hv_support via sysctlbyname".into(),
+                remediation: Some("Check macOS virtualization permissions.".into()),
+            },
+        }
+    }
+
+    pub fn probe_partition_lifecycle() -> PartitionProbeResult {
+        let path = CString::new("/System/Library/Frameworks/Hypervisor.framework/Hypervisor")
+            .expect("static path");
+        let handle = unsafe { dlopen(path.as_ptr(), RTLD_LAZY) };
+        if handle.is_null() {
+            return PartitionProbeResult {
+                success: false,
+                detail: "Could not dlopen Hypervisor.framework".into(),
+            };
+        }
+
+        let create_name = CString::new("hv_vm_create").unwrap();
+        let destroy_name = CString::new("hv_vm_destroy").unwrap();
+        let create_raw = unsafe { dlsym(handle, create_name.as_ptr()) };
+        let destroy_raw = unsafe { dlsym(handle, destroy_name.as_ptr()) };
+        if create_raw.is_null() || destroy_raw.is_null() {
+            unsafe { dlclose(handle) };
+            return PartitionProbeResult {
+                success: false,
+                detail: "Hypervisor.framework missing hv_vm_create/hv_vm_destroy".into(),
+            };
+        }
+
+        let destroy: unsafe extern "C" fn() -> i32 = unsafe { mem::transmute(destroy_raw) };
+
+        #[cfg(target_arch = "aarch64")]
+        let rc = {
+            let create: unsafe extern "C" fn(*mut c_void) -> i32 =
+                unsafe { mem::transmute(create_raw) };
+            unsafe { create(ptr::null_mut()) }
+        };
+        #[cfg(target_arch = "x86_64")]
+        let rc = {
+            let create: unsafe extern "C" fn(u64) -> i32 = unsafe { mem::transmute(create_raw) };
+            unsafe { create(0) }
+        };
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let rc = HV_UNSUPPORTED;
+
+        if rc == 0 {
+            let _ = unsafe { destroy() };
+            unsafe { dlclose(handle) };
+            PartitionProbeResult {
+                success: true,
+                detail: format!(
+                    "HVF VM lifecycle OK (hv_vm_create -> hv_vm_destroy, {})",
+                    std::env::consts::ARCH
+                ),
+            }
+        } else {
+            unsafe { dlclose(handle) };
+            let reason = match rc {
+                HV_DENIED => {
+                    "HV_DENIED — sign binary with entitlements/droidlet.entitlements (com.apple.security.hypervisor)"
+                }
+                HV_UNSUPPORTED => "HV_UNSUPPORTED on this host/nested VM",
+                _ => "hv_vm_create failed",
+            };
+            PartitionProbeResult {
+                success: false,
+                detail: format!("{reason} (0x{rc:08X})"),
+            }
         }
     }
 }

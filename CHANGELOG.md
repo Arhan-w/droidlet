@@ -2,6 +2,17 @@
 
 All notable changes to `droidlet` are documented in this file.
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- **First-class macOS support (Apple Silicon `arm64` & Intel `x86_64`):**
+  - Dynamic `Hypervisor.framework` (`HVF`) probe via `sysctlbyname("kern.hv_support")` + `dlopen`/`dlsym` `hv_vm_create`/`hv_vm_destroy` lifecycle probe in `hypervisor.rs` and `vmm.rs` (zero external crates).
+  - Real macOS RAM (`hw.memsize` + `vm_stat` available estimate) and free disk (`df -Pk`) reporting in `doctor.rs`.
+  - macOS Android SDK discovery (`~/Library/Android/sdk`), `qemu-system-aarch64` detection, and `-accel hvf` support in `adb.rs`.
+  - Native macOS data path (`~/Library/Application Support/droidlet`).
+  - Apple hypervisor entitlement plist (`entitlements/droidlet.entitlements`) for ad-hoc signing (`codesign --force --sign - --entitlements entitlements/droidlet.entitlements`).
+  - GitHub Actions CI matrix now builds & tests natively on **`macos-latest`** and publishes **`droidlet-macos-arm64.tar.gz`** and **`droidlet-macos-x86_64.tar.gz`** with `.sha256` checksums.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

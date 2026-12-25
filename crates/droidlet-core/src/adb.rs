@@ -42,7 +42,8 @@ pub fn discover_sdk() -> SdkInfo {
         .filter(|p| p.is_file())
         .or_else(|| find_in_path(&format!("emulator{exe}")));
 
-    let qemu = find_in_path(&format!("qemu-system-x86_64{exe}"));
+    let qemu = find_in_path(&format!("qemu-system-x86_64{exe}"))
+        .or_else(|| find_in_path(&format!("qemu-system-aarch64{exe}")));
 
     let platforms = sdk_root
         .as_ref()
@@ -286,6 +287,8 @@ pub fn build_qemu_args(cfg: &InstanceConfig, disk: &Path, whpx_available: bool) 
         args.extend(["-accel".to_string(), "whpx".to_string()]);
         #[cfg(target_os = "linux")]
         args.extend(["-accel".to_string(), "kvm".to_string()]);
+        #[cfg(target_os = "macos")]
+        args.extend(["-accel".to_string(), "hvf".to_string()]);
     } else {
         args.extend(["-accel".to_string(), "tcg,thread=multi".to_string()]);
     }
@@ -322,7 +325,20 @@ fn find_sdk_root() -> Option<PathBuf> {
             return Some(fallback);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            let mac_sdk = PathBuf::from(&home).join("Library").join("Android").join("sdk");
+            if mac_sdk.is_dir() {
+                return Some(mac_sdk);
+            }
+            let alt = PathBuf::from(home).join("Android").join("Sdk");
+            if alt.is_dir() {
+                return Some(alt);
+            }
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Some(home) = env::var_os("HOME") {
             let p = PathBuf::from(home).join("Android").join("Sdk");

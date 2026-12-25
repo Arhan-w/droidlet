@@ -42,6 +42,7 @@ Inspired by the ultra-tiny native footprint philosophy of tools like **TailRemot
 | **Virtual disk overhead** | Multi-GB eager allocation | **OS-sparse files** (`0 B` allocated on NTFS until written) |
 | **Low-RAM hosts (4 GB)** | Struggles & swaps heavily | First-class `ultra-light` preset (`512 MiB`, `1 vCPU`, no boot anim) |
 | **Device bus & boot** | Heavy VirtualBox / QEMU forks | Pure-Rust **NS16550A UART**, `IoPortBus`, `virtio-mmio` v2, **`bzImage` / E820** loader |
+| **Platforms** | Often Windows-only | **Windows** (WHPX), **Linux** (KVM), **macOS** (Apple Silicon & Intel HVF) |
 | **WHPX guest boot** | Seconds–minutes | **`8.31 ms` warm** / **`36.93 ms` cold** (verified live) |
 
 > **Honest `v1.0.0` scope:** `droidlet v1.0.0` is a complete, zero-dependency, production-grade **Android dev/test runner, instance/snapshot manager, keymap injector, HIG desktop UI, Linux `bzImage` loader, and pure-Rust WHPX/KVM micro-VMM foundation**. For booting full graphical Android OS images today, `droidlet start` drives Android SDK `emulator` or `qemu-system-x86_64` with stripped low-RAM flags, and `droidlet devices / apk / screencap / keymap send` work directly with physical devices. Direct 64-bit long-mode AOSP execution + `gfxstream` GPU passthrough + ARM64 translation are post-1.0 roadmap tracks.
@@ -112,13 +113,23 @@ Both the **native Win32 app** (`droidlet gui`, zero Electron/CEF/Qt) and the **s
 
 ### Option A — Download the release binary
 
-Grab **`droidlet-windows-x86_64.zip`** or **`droidlet-linux-x86_64.tar.gz`** (with `.sha256` checksums) from [**Releases**](https://github.com/Arhan-w/droidlet/releases/latest):
+Grab the prebuilt archive (with `.sha256` checksums) for your platform from [**Releases**](https://github.com/Arhan-w/droidlet/releases/latest):
+
+- **Windows (x64):** `droidlet-windows-x86_64.zip`
+- **Linux (x64):** `droidlet-linux-x86_64.tar.gz`
+- **macOS (Apple Silicon):** `droidlet-macos-arm64.tar.gz`
+- **macOS (Intel):** `droidlet-macos-x86_64.tar.gz`
 
 ```bash
 droidlet doctor --probe-vm
 droidlet vm-selftest
-droidlet gui
+droidlet gui   # Windows native HIG UI (on macOS/Linux: open ui/index.html)
 ```
+
+> **macOS note:** Release binaries are ad-hoc signed with `entitlements/droidlet.entitlements` (`com.apple.security.hypervisor`). If you build from source on macOS and see `HV_DENIED`, sign locally with:
+> ```bash
+> codesign --force --sign - --entitlements entitlements/droidlet.entitlements target/release/droidlet
+> ```
 
 ### Option B — Build from source
 

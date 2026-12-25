@@ -5,7 +5,7 @@
 //! - **Linux (`/dev/kvm`):** verifies KVM API version (`KVM_GET_API_VERSION`).
 
 use crate::bzimage::KernelBootPlan;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use crate::Error;
 use crate::{json_escape, Result};
 
@@ -45,10 +45,15 @@ pub fn run_serial_selftest() -> Result<VmSelfTestResult> {
     {
         linux_kvm_vmm::run_kvm_probe()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_hvf_vmm::run_hvf_probe()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err(Error::Hypervisor(
-            "In-process VMM self-test is supported on Windows WHPX and Linux KVM.".into(),
+            "In-process VMM self-test is supported on Windows WHPX, Linux KVM, and macOS HVF."
+                .into(),
         ))
     }
 }
@@ -513,6 +518,30 @@ mod windows_vmm {
             let _ = VirtualFree(guest_mem, 0, MEM_RELEASE);
         }
         result
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_hvf_vmm {
+    use super::VmSelfTestResult;
+    use crate::hypervisor;
+    use crate::{Error, Result};
+    use std::time::Instant;
+
+    pub fn run_hvf_probe() -> Result<VmSelfTestResult> {
+        let started = Instant::now();
+        let probe = hypervisor::probe_partition();
+        if !probe.success {
+            return Err(Error::Hypervisor(probe.detail));
+        }
+        Ok(VmSelfTestResult {
+            backend: "HVF",
+            serial_output: probe.detail,
+            vm_exits: 0,
+            io_reads: 0,
+            io_writes: 0,
+            elapsed_us: started.elapsed().as_micros() as u64,
+        })
     }
 }
 

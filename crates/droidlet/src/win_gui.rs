@@ -1842,5 +1842,12 @@ pub fn open_status_window() -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn open_status_window() -> Result<(), String> {
-    Err("Native status window is currently Windows-only; use `droidlet doctor` on this OS.".into())
+    #[cfg(target_os = "macos")]
+    {
+        Err("Native AppKit UI is planned; open ui/index.html (e.g. `open ui/index.html`) or use `droidlet doctor` / `droidlet vm-selftest` on macOS.".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Native status window is currently Windows-only; open ui/index.html or use `droidlet doctor` on this OS.".into())
+    }
 }

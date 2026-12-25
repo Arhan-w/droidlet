@@ -195,7 +195,79 @@ fn query_memory_mb() -> (Option<u64>, Option<u64>) {
     (total_kb.map(|k| k / 1024), avail_kb.map(|k| k / 1024))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn query_memory_mb() -> (Option<u64>, Option<u64>) {
+    use std::ffi::{c_char, c_void, CString};
+    use std::mem;
+    use std::ptr;
+
+    extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> i32;
+    }
+
+    let Ok(name) = CString::new("hw.memsize") else {
+        return (None, None);
+    };
+    let mut mem_bytes: u64 = 0;
+    let mut size = mem::size_of::<u64>();
+    let rc = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            (&mut mem_bytes as *mut u64).cast(),
+            &mut size,
+            ptr::null(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return (None, None);
+    }
+    let total_mb = mem_bytes / (1024 * 1024);
+
+    // Best-effort available estimate via `vm_stat` (free + inactive + speculative pages).
+    let avail_mb = std::process::Command::new("vm_stat")
+        .output()
+        .ok()
+        .and_then(|out| parse_macos_vm_stat(&String::from_utf8_lossy(&out.stdout)));
+    (Some(total_mb), avail_mb)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_vm_stat(raw: &str) -> Option<u64> {
+    let mut page_size: u64 = 4096;
+    let mut free_pages: u64 = 0;
+    for line in raw.lines() {
+        if let Some(rest) = line.split("page size of ").nth(1) {
+            if let Some(n) = rest.split_whitespace().next().and_then(|s| s.parse().ok()) {
+                page_size = n;
+            }
+        }
+        if line.starts_with("Pages free:")
+            || line.starts_with("Pages inactive:")
+            || line.starts_with("Pages speculative:")
+        {
+            if let Some(val) = line.split(':').nth(1) {
+                let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(n) = digits.parse::<u64>() {
+                    free_pages = free_pages.saturating_add(n);
+                }
+            }
+        }
+    }
+    if free_pages == 0 {
+        None
+    } else {
+        Some((free_pages.saturating_mul(page_size)) / (1024 * 1024))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn query_memory_mb() -> (Option<u64>, Option<u64>) {
     (None, None)
 }
@@ -235,6 +307,35 @@ fn query_free_disk_mb(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-fn query_free_disk_mb(_path: &Path) -> Option<u64> {
-    None
+fn query_free_disk_mb(path: &Path) -> Option<u64> {
+    let mut probe_dir = path;
+    while !probe_dir.exists() {
+        probe_dir = probe_dir.parent()?;
+    }
+    let out = std::process::Command::new("df")
+        .args(["-Pk"])
+        .arg(probe_dir)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let data_line = text.lines().nth(1)?;
+    let avail_kb: u64 = data_line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(avail_kb / 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_macos_vm_stat_output() {
+        let sample = "\
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               10240.
+Pages inactive:                           20480.
+Pages speculative:                         2048.
+";
+        // (10240 + 20480 + 2048) * 16384 / 1048576 = 512 MiB
+        assert_eq!(parse_macos_vm_stat(sample), Some(512));
+    }
 }
