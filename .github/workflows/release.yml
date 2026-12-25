@@ -3,8 +3,22 @@ name: CI & Release
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "packaging/**"
     tags: ["v*"]
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "packaging/**"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional existing release tag to attach artifacts to (e.g. v2.0.0)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -12,25 +26,37 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    # Avoid blocking Windows/Linux CI & releases during GitHub macOS arm64 pool outages.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo build --release --workspace
       - name: Sign macOS binary (ad-hoc + hypervisor entitlement) & smoke test
-        if: runner.os == 'macOS'
         run: |
           codesign --force --sign - --entitlements entitlements/droidlet.entitlements target/release/droidlet
           ./target/release/droidlet version
           ./target/release/droidlet doctor --json
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     needs: test
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -41,17 +67,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: droidlet
             archive: droidlet-linux-x86_64.tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin: droidlet
-            archive: droidlet-macos-arm64.tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin: droidlet
-            archive: droidlet-macos-x86_64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -60,7 +80,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}","README.md","LICENSE-MIT","ui/index.html" -DestinationPath "${{ matrix.archive }}"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}","README.md","LICENSE-MIT","ui/index.html" -DestinationPath "${{ matrix.archive }}" -Force
           $hash = (Get-FileHash "${{ matrix.archive }}" -Algorithm SHA256).Hash.ToLower()
           "$hash  ${{ matrix.archive }}" | Set-Content -Encoding ascii "${{ matrix.archive }}.sha256"
       - name: Package (Linux)
@@ -68,14 +88,43 @@ jobs:
         run: |
           tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html
           sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
-      - name: Sign & Package (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          codesign --force --sign - --entitlements entitlements/droidlet.entitlements "target/${{ matrix.target }}/release/${{ matrix.bin }}"
-          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html entitlements/droidlet.entitlements
-          shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256
+
+  release-macos:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    needs: test
+    timeout-minutes: 15
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            archive: droidlet-macos-arm64.tar.gz
+          - target: x86_64-apple-darwin
+            archive: droidlet-macos-x86_64.tar.gz
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --bin droidlet --target ${{ matrix.target }}
+      - name: Sign & Package (macOS)
+        run: |
+          codesign --force --sign - --entitlements entitlements/droidlet.entitlements "target/${{ matrix.target }}/release/droidlet"
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" droidlet -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT ui/index.html entitlements/droidlet.entitlements
+          shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             ${{ matrix.archive }}
             ${{ matrix.archive }}.sha256
