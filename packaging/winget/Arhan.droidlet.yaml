@@ -26,6 +26,6 @@ Installers:
       - RelativeFilePath: droidlet.exe
         PortableCommandAlias: droidlet
     InstallerUrl: https://github.com/Arhan-w/droidlet/releases/download/v2.0.0/droidlet-windows-x86_64.zip
-    InstallerSha256: EBC560A5B00D31E49E8B27109E14E3BEB08AFF4CA3CFFDC05BDB85CA604577AC
+    InstallerSha256: 465A8FA99C1D44BF92227E6516E80EEAB835BBACF7F03F888E713E8E6BA98640
 ManifestType: singleton
 ManifestVersion: 1.6.0

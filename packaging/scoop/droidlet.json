@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/Arhan-w/droidlet/releases/download/v2.0.0/droidlet-windows-x86_64.zip",
-      "hash": "ebc560a5b00d31e49e8b27109e14e3beb08aff4ca3cffdc05bdb85ca604577ac"
+      "hash": "465a8fa99c1d44bf92227e6516e80eeab835bbacf7f03f888e713e8e6ba98640"
     }
   },
   "bin": "droidlet.exe",

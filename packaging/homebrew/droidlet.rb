@@ -18,8 +18,7 @@ class Droidlet < Formula
 
   on_linux do
     url "https://github.com/Arhan-w/droidlet/releases/download/v2.0.0/droidlet-linux-x86_64.tar.gz"
-    # Replace with SHA-256 from droidlet-linux-x86_64.tar.gz.sha256 after CI publishes v2.0.0
-    sha256 :no_check
+    sha256 "228a24533fd9b8fac0207acaf30d15f25943765d39b819f1a450042affbec675"
   end
 
   def install
