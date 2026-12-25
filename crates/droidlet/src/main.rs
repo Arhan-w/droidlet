@@ -1,0 +1,497 @@
+mod cli;
+mod win_gui;
+
+use droidlet_core::adb;
+use droidlet_core::config::{GpuMode, Preset};
+use droidlet_core::doctor::run_doctor;
+use droidlet_core::hypervisor;
+use droidlet_core::image::inspect_image;
+use droidlet_core::input::KeymapProfile;
+use droidlet_core::instance::{
+    create_instance, list_instances, load_instance, next_available_adb_port, remove_instance,
+};
+use droidlet_core::vmm;
+use droidlet_core::{data_dir, format_bytes, Error};
+use std::env;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+use std::str::FromStr;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        cli::print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    let result = match args[0].as_str() {
+        "doctor" => cmd_doctor(&args[1..]),
+        "vm-selftest" => cmd_vm_selftest(),
+        "create" => cmd_create(&args[1..]),
+        "list" | "ls" => cmd_list(),
+        "inspect" | "info" => cmd_inspect(&args[1..]),
+        "remove" | "rm" | "delete" => cmd_remove(&args[1..]),
+        "start" | "run" => cmd_start(&args[1..]),
+        "devices" => cmd_devices(),
+        "apk" => cmd_apk(&args[1..]),
+        "shell" => cmd_shell(&args[1..]),
+        "logcat" => cmd_logcat(&args[1..]),
+        "keymap" => cmd_keymap(&args[1..]),
+        "gui" => win_gui::open_status_window().map_err(Error::InvalidInput),
+        "version" | "-V" | "--version" => {
+            println!("droidlet {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "help" | "-h" | "--help" => {
+            cli::print_help();
+            Ok(())
+        }
+        other => Err(Error::InvalidInput(format!(
+            "unknown command '{other}' (run `droidlet help`)"
+        ))),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_doctor(args: &[String]) -> droidlet_core::Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let probe_vm = args.iter().any(|a| a == "--probe-vm");
+    let report = run_doctor();
+
+    if json {
+        println!("{}", report.to_json());
+        return Ok(());
+    }
+
+    println!("droidlet doctor (v{})", env!("CARGO_PKG_VERSION"));
+    println!("  OS / Arch       : {} / {}", report.os, report.arch);
+    println!("  CPU Threads     : {}", report.cpu_threads);
+    match (report.avail_ram_mb, report.total_ram_mb) {
+        (Some(avail), Some(total)) => {
+            println!("  Memory          : {avail} MiB free / {total} MiB total");
+        }
+        _ => println!("  Memory          : unavailable"),
+    }
+    if let Some(free) = report.free_disk_mb {
+        println!("  Free Disk       : {free} MiB (at {})", data_dir().display());
+    }
+    println!(
+        "  Hypervisor      : {} [{}]",
+        report.hypervisor.kind,
+        if report.hypervisor.available {
+            "READY"
+        } else {
+            "INACTIVE"
+        }
+    );
+    println!("    Detail        : {}", report.hypervisor.detail);
+    println!(
+        "  Android SDK     : {}",
+        report
+            .sdk
+            .sdk_root
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not found".into())
+    );
+    println!(
+        "    adb           : {}",
+        report
+            .sdk
+            .adb
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "missing".into())
+    );
+    println!(
+        "    emulator      : {}",
+        report
+            .sdk
+            .emulator
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed".into())
+    );
+    println!(
+        "    qemu          : {}",
+        report
+            .sdk
+            .qemu
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed".into())
+    );
+    println!("    platforms     : {}", report.sdk.platforms.len());
+    println!("    system-images : {}", report.sdk.system_images.len());
+    println!(
+        "  Recommended     : {} preset",
+        report.recommended_preset.as_str()
+    );
+
+    if probe_vm {
+        let vm = hypervisor::probe_partition();
+        println!(
+            "  VM Probe        : [{}] {}",
+            if vm.success { "PASS" } else { "FAIL" },
+            vm.detail
+        );
+    }
+
+    if !report.notes.is_empty() {
+        println!("\nNotes:");
+        for n in &report.notes {
+            println!("  - {n}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_vm_selftest() -> droidlet_core::Result<()> {
+    let res = vmm::run_serial_selftest()?;
+    println!("VM self-test PASSED ({})", res.backend);
+    println!("  Guest serial : {:?}", res.serial_output);
+    println!("  VM exits     : {} ({} COM1 writes)", res.vm_exits, res.io_writes);
+    println!("  Elapsed      : {:.2} ms", res.elapsed_us as f64 / 1000.0);
+    Ok(())
+}
+
+fn cmd_create(args: &[String]) -> droidlet_core::Result<()> {
+    let Some(name) = args.first() else {
+        return Err(Error::InvalidInput("usage: droidlet create <name> [options]".into()));
+    };
+
+    let mut preset = Preset::UltraLight;
+    let mut ram_mb = None;
+    let mut disk_mb = None;
+    let mut cpus = None;
+    let mut res = None;
+    let mut dpi = None;
+    let mut gpu = None;
+    let mut api = None;
+    let mut image = None;
+    let mut headless = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--preset" => {
+                preset = Preset::from_str(next_val(args, &mut i, "--preset")?)?;
+            }
+            "--ram" => {
+                let v = next_val(args, &mut i, "--ram")?;
+                ram_mb = Some(v.parse::<u32>().map_err(|_| Error::InvalidInput("invalid --ram".into()))?);
+            }
+            "--disk" => {
+                let v = next_val(args, &mut i, "--disk")?;
+                disk_mb = Some(v.parse::<u32>().map_err(|_| Error::InvalidInput("invalid --disk".into()))?);
+            }
+            "--cpus" => {
+                let v = next_val(args, &mut i, "--cpus")?;
+                cpus = Some(v.parse::<u32>().map_err(|_| Error::InvalidInput("invalid --cpus".into()))?);
+            }
+            "--res" => {
+                let v = next_val(args, &mut i, "--res")?;
+                res = Some(cli::parse_resolution(v).map_err(Error::InvalidInput)?);
+            }
+            "--dpi" => {
+                let v = next_val(args, &mut i, "--dpi")?;
+                dpi = Some(v.parse::<u32>().map_err(|_| Error::InvalidInput("invalid --dpi".into()))?);
+            }
+            "--gpu" => {
+                gpu = Some(GpuMode::from_str(next_val(args, &mut i, "--gpu")?)?);
+            }
+            "--api" => {
+                let v = next_val(args, &mut i, "--api")?;
+                api = Some(v.parse::<u32>().map_err(|_| Error::InvalidInput("invalid --api".into()))?);
+            }
+            "--image" => {
+                image = Some(PathBuf::from(next_val(args, &mut i, "--image")?));
+            }
+            "--headless" => headless = true,
+            flag => {
+                return Err(Error::InvalidInput(format!("unknown flag '{flag}'")));
+            }
+        }
+        i += 1;
+    }
+
+    let port = next_available_adb_port();
+    let inst = create_instance(name, preset, |c| {
+        c.adb_port = port;
+        if let Some(v) = ram_mb {
+            c.ram_mb = v;
+        }
+        if let Some(v) = disk_mb {
+            c.disk_mb = v;
+        }
+        if let Some(v) = cpus {
+            c.cpus = v;
+        }
+        if let Some((w, h)) = res {
+            c.width = w;
+            c.height = h;
+        }
+        if let Some(v) = dpi {
+            c.dpi = v;
+        }
+        if let Some(v) = gpu {
+            c.gpu = v;
+        }
+        if let Some(v) = api {
+            c.android_api = v;
+        }
+        if let Some(v) = image {
+            c.base_image = Some(v);
+        }
+        c.headless = headless;
+    })?;
+
+    println!("Created instance '{}'", inst.config.name);
+    println!("  Directory  : {}", inst.dir.display());
+    println!(
+        "  Resources  : {} MiB RAM, {} vCPU, {}x{} @ {} dpi",
+        inst.config.ram_mb,
+        inst.config.cpus,
+        inst.config.width,
+        inst.config.height,
+        inst.config.dpi
+    );
+    println!("  ADB Port   : {}", inst.config.adb_port);
+    if let Some(info) = &inst.disk_info {
+        println!(
+            "  Sparse Disk: {} allocated / {} virtual",
+            format_bytes(info.allocated_bytes),
+            format_bytes(info.virtual_bytes)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_list() -> droidlet_core::Result<()> {
+    let items = list_instances()?;
+    if items.is_empty() {
+        println!("No instances found in {}", data_dir().join("instances").display());
+        println!("Tip: create one with `droidlet create dev --preset ultra-light`");
+        return Ok(());
+    }
+    println!(
+        "{:<16} {:<12} {:>7} {:>5} {:>10} {:>10} {:>6}",
+        "NAME", "PRESET", "RAM", "CPU", "USED", "VIRTUAL", "PORT"
+    );
+    for inst in items {
+        let (used, virt) = inst
+            .disk_info
+            .as_ref()
+            .map(|d| (format_bytes(d.allocated_bytes), format_bytes(d.virtual_bytes)))
+            .unwrap_or_else(|| ("-".into(), "-".into()));
+        println!(
+            "{:<16} {:<12} {:>5}MB {:>5} {:>10} {:>10} {:>6}",
+            inst.config.name,
+            inst.config.preset.as_str(),
+            inst.config.ram_mb,
+            inst.config.cpus,
+            used,
+            virt,
+            inst.config.adb_port
+        );
+    }
+    Ok(())
+}
+
+fn cmd_inspect(args: &[String]) -> droidlet_core::Result<()> {
+    let Some(name) = args.first() else {
+        return Err(Error::InvalidInput("usage: droidlet inspect <name>".into()));
+    };
+    let inst = load_instance(name)?;
+    println!("Instance: {} ({})", inst.config.name, inst.dir.display());
+    print!("{}", inst.config.to_toml());
+    if let Some(info) = &inst.disk_info {
+        println!(
+            "userdata_disk = {} ({} allocated / {} virtual)",
+            info.format.as_str(),
+            format_bytes(info.allocated_bytes),
+            format_bytes(info.virtual_bytes)
+        );
+    }
+    if let Some(base) = &inst.config.base_image {
+        match inspect_image(base) {
+            Ok(info) => println!(
+                "base_image_info = {} ({} allocated / {} virtual)",
+                info.format.as_str(),
+                format_bytes(info.allocated_bytes),
+                format_bytes(info.virtual_bytes)
+            ),
+            Err(e) => println!("base_image_info = error ({e})"),
+        }
+    }
+    Ok(())
+}
+
+fn cmd_remove(args: &[String]) -> droidlet_core::Result<()> {
+    let Some(name) = args.first() else {
+        return Err(Error::InvalidInput("usage: droidlet remove <name>".into()));
+    };
+    let removed = remove_instance(name)?;
+    println!("Removed instance '{name}' ({})", removed.display());
+    Ok(())
+}
+
+fn cmd_start(args: &[String]) -> droidlet_core::Result<()> {
+    let Some(name) = args.first() else {
+        return Err(Error::InvalidInput(
+            "usage: droidlet start <name> [--avd <avd_name>] [--dry-run]".into(),
+        ));
+    };
+    let mut avd = None;
+    let mut dry_run = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--avd" => avd = Some(next_val(args, &mut i, "--avd")?.to_string()),
+            "--dry-run" => dry_run = true,
+            flag => return Err(Error::InvalidInput(format!("unknown flag '{flag}'"))),
+        }
+        i += 1;
+    }
+
+    let inst = load_instance(name)?;
+    let sdk = adb::discover_sdk();
+    let hv = hypervisor::probe();
+
+    // Backend 1: Android SDK emulator when an AVD is explicitly specified or installed.
+    if let (Some(emulator_bin), Some(avd_name)) = (&sdk.emulator, &avd) {
+        let cmd_args = adb::build_emulator_args(&inst.config, avd_name);
+        println!("Launch command: {} {}", emulator_bin.display(), cmd_args.join(" "));
+        if dry_run {
+            return Ok(());
+        }
+        let status = Command::new(emulator_bin).args(&cmd_args).status()?;
+        if !status.success() {
+            return Err(Error::Hypervisor(format!("emulator exited with {status}")));
+        }
+        return Ok(());
+    }
+
+    // Backend 2: QEMU thin wrapper when a base image + qemu binary exist.
+    if let (Some(qemu_bin), Some(base_img)) = (&sdk.qemu, &inst.config.base_image) {
+        let cmd_args = adb::build_qemu_args(&inst.config, base_img, hv.available);
+        println!("Launch command: {} {}", qemu_bin.display(), cmd_args.join(" "));
+        if dry_run {
+            return Ok(());
+        }
+        let status = Command::new(qemu_bin).args(&cmd_args).status()?;
+        if !status.success() {
+            return Err(Error::Hypervisor(format!("qemu exited with {status}")));
+        }
+        return Ok(());
+    }
+
+    // Clear, honest status when no guest image/runner backend is ready yet.
+    println!(
+        "Instance '{}' is configured ({} MiB RAM, {} vCPU, sparse disk ready).",
+        inst.config.name, inst.config.ram_mb, inst.config.cpus
+    );
+    println!("Hypervisor: {} [{}]", hv.kind, if hv.available { "READY" } else { "INACTIVE" });
+    if let Some(rem) = hv.remediation {
+        println!("  Fix: {rem}");
+    }
+    println!("\nNo guest boot backend is ready yet for this instance. Options:");
+    println!("  1. Android SDK AVD : install 'emulator' + a system image, then run:");
+    println!("     droidlet start {} --avd <your_avd_name>", inst.config.name);
+    println!("  2. Raw/AOSP image  : install qemu-system-x86_64 and pass --image <path> on create.");
+    println!("  3. Physical device : attach via USB/Wi-Fi and use `droidlet devices` / `apk install`.");
+    println!("  4. Roadmap (v0.2)  : built-in zero-bloat Rust WHPX/KVM VMM (no external emulator needed).");
+    Ok(())
+}
+
+fn cmd_devices() -> droidlet_core::Result<()> {
+    let sdk = adb::discover_sdk();
+    let devices = adb::list_devices(&sdk)?;
+    if devices.is_empty() {
+        println!("No Android devices connected.");
+        return Ok(());
+    }
+    for d in devices {
+        println!("{:<22} {:<10} {}", d.serial, d.state, d.details);
+    }
+    Ok(())
+}
+
+fn cmd_apk(args: &[String]) -> droidlet_core::Result<()> {
+    if args.first().map(String::as_str) != Some("install") {
+        return Err(Error::InvalidInput(
+            "usage: droidlet apk install <path.apk> [-s <serial>]".into(),
+        ));
+    }
+    let Some(apk_path) = args.get(1) else {
+        return Err(Error::InvalidInput("missing APK file path".into()));
+    };
+    let mut serial = None;
+    if args.get(2).map(String::as_str) == Some("-s") {
+        serial = args.get(3).map(String::as_str);
+    }
+    let sdk = adb::discover_sdk();
+    let out = adb::install_apk(&sdk, serial, &PathBuf::from(apk_path))?;
+    println!("{out}");
+    Ok(())
+}
+
+fn cmd_shell(args: &[String]) -> droidlet_core::Result<()> {
+    let (serial, rest) = split_serial(args);
+    let sdk = adb::discover_sdk();
+    let code = adb::run_shell(&sdk, serial, rest)?;
+    if code != 0 {
+        return Err(Error::Adb(format!("shell exited with code {code}")));
+    }
+    Ok(())
+}
+
+fn cmd_logcat(args: &[String]) -> droidlet_core::Result<()> {
+    let (serial, rest) = split_serial(args);
+    let sdk = adb::discover_sdk();
+    let code = adb::run_logcat(&sdk, serial, rest)?;
+    if code != 0 {
+        return Err(Error::Adb(format!("logcat exited with code {code}")));
+    }
+    Ok(())
+}
+
+fn cmd_keymap(args: &[String]) -> droidlet_core::Result<()> {
+    if args.first().map(String::as_str) != Some("init") {
+        return Err(Error::InvalidInput("usage: droidlet keymap init [dev|wasd]".into()));
+    }
+    let profile = match args.get(1).map(String::as_str).unwrap_or("dev") {
+        "dev" | "default" => KeymapProfile::default_dev(),
+        "wasd" | "game" => KeymapProfile::default_wasd(),
+        other => {
+            return Err(Error::InvalidInput(format!(
+                "unknown keymap template '{other}' (expected: dev, wasd)"
+            )));
+        }
+    };
+    let path = profile.save()?;
+    println!("Saved keymap '{}' to {}", profile.name, path.display());
+    Ok(())
+}
+
+fn split_serial(args: &[String]) -> (Option<&str>, &[String]) {
+    if args.first().map(String::as_str) == Some("-s") && args.len() >= 2 {
+        (Some(args[1].as_str()), &args[2..])
+    } else {
+        (None, args)
+    }
+}
+
+fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> droidlet_core::Result<&'a str> {
+    *i += 1;
+    args.get(*i)
+        .map(String::as_str)
+        .ok_or_else(|| Error::InvalidInput(format!("flag '{flag}' requires a value")))
+}

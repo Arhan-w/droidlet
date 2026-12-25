@@ -1,0 +1,325 @@
+//! Android SDK discovery, `adb` commands, and ultra-lean emulator/QEMU launch planning.
+
+use crate::config::{GpuMode, InstanceConfig};
+use crate::{Error, Result};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Discovered Android SDK paths and related host tooling.
+#[derive(Debug, Clone, Default)]
+pub struct SdkInfo {
+    pub sdk_root: Option<PathBuf>,
+    pub adb: Option<PathBuf>,
+    pub emulator: Option<PathBuf>,
+    pub qemu: Option<PathBuf>,
+    pub platforms: Vec<String>,
+    pub system_images: Vec<String>,
+}
+
+/// Connected Android device entry parsed from `adb devices -l`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbDevice {
+    pub serial: String,
+    pub state: String,
+    pub details: String,
+}
+
+/// Locates Android SDK, `adb`, `emulator`, and `qemu-system-x86_64`.
+pub fn discover_sdk() -> SdkInfo {
+    let sdk_root = find_sdk_root();
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+
+    let adb = sdk_root
+        .as_ref()
+        .map(|r| r.join("platform-tools").join(format!("adb{exe}")))
+        .filter(|p| p.is_file())
+        .or_else(|| find_in_path(&format!("adb{exe}")));
+
+    let emulator = sdk_root
+        .as_ref()
+        .map(|r| r.join("emulator").join(format!("emulator{exe}")))
+        .filter(|p| p.is_file())
+        .or_else(|| find_in_path(&format!("emulator{exe}")));
+
+    let qemu = find_in_path(&format!("qemu-system-x86_64{exe}"));
+
+    let platforms = sdk_root
+        .as_ref()
+        .map(|r| list_subdirs(&r.join("platforms")))
+        .unwrap_or_default();
+
+    let system_images = sdk_root
+        .as_ref()
+        .map(|r| list_subdirs(&r.join("system-images")))
+        .unwrap_or_default();
+
+    SdkInfo {
+        sdk_root,
+        adb,
+        emulator,
+        qemu,
+        platforms,
+        system_images,
+    }
+}
+
+/// Lists connected devices using `adb devices -l`.
+pub fn list_devices(sdk: &SdkInfo) -> Result<Vec<AdbDevice>> {
+    let adb = require_adb(sdk)?;
+    let output = Command::new(adb).args(["devices", "-l"]).output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Adb(format!("adb devices failed: {}", stderr.trim())));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_adb_devices(&stdout))
+}
+
+/// Parses `adb devices -l` output into structured entries.
+pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
+    let mut devices = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of devices")
+            || trimmed.starts_with('*')
+        {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else {
+            continue;
+        };
+        let Some(state) = parts.next() else {
+            continue;
+        };
+        let details = parts.collect::<Vec<_>>().join(" ");
+        devices.push(AdbDevice {
+            serial: serial.to_string(),
+            state: state.to_string(),
+            details,
+        });
+    }
+    devices
+}
+
+/// Installs an APK on the target (or default) Android device.
+pub fn install_apk(sdk: &SdkInfo, serial: Option<&str>, apk: &Path) -> Result<String> {
+    if !apk.is_file() {
+        return Err(Error::NotFound(format!("APK not found: {}", apk.display())));
+    }
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.arg("install").arg("-r").arg(apk);
+    let output = cmd.output()?;
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success() {
+        return Err(Error::Adb(format!("apk install failed: {}", combined.trim())));
+    }
+    Ok(combined.trim().to_string())
+}
+
+/// Runs an `adb shell <args...>` command inheriting stdout/stderr.
+pub fn run_shell(sdk: &SdkInfo, serial: Option<&str>, args: &[String]) -> Result<i32> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.arg("shell").args(args);
+    let status = cmd
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Streams `adb logcat` filtered optionally by tag/spec.
+pub fn run_logcat(sdk: &SdkInfo, serial: Option<&str>, filter: &[String]) -> Result<i32> {
+    let adb = require_adb(sdk)?;
+    let mut cmd = Command::new(adb);
+    if let Some(s) = serial {
+        cmd.args(["-s", s]);
+    }
+    cmd.arg("logcat").args(filter);
+    let status = cmd
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Builds low-RAM, fast-boot command-line arguments for Android SDK `emulator`.
+pub fn build_emulator_args(cfg: &InstanceConfig, avd_name: &str) -> Vec<String> {
+    let mut args = vec![
+        "-avd".to_string(),
+        avd_name.to_string(),
+        "-memory".to_string(),
+        cfg.ram_mb.to_string(),
+        "-cores".to_string(),
+        cfg.cpus.to_string(),
+        "-port".to_string(),
+        cfg.adb_port.to_string(),
+        "-no-snapshot-save".to_string(),
+        "-no-audio".to_string(),
+        "-netdelay".to_string(),
+        "none".to_string(),
+        "-netspeed".to_string(),
+        "full".to_string(),
+    ];
+    if !cfg.boot_animation {
+        args.push("-no-boot-anim".to_string());
+    }
+    if cfg.headless {
+        args.push("-no-window".to_string());
+    }
+    let gpu = match cfg.gpu {
+        GpuMode::Auto => "auto",
+        GpuMode::Host => "host",
+        GpuMode::Software => "swiftshader_indirect",
+        GpuMode::Off => "off",
+    };
+    args.push("-gpu".to_string());
+    args.push(gpu.to_string());
+    args
+}
+
+/// Builds ultra-lean command-line arguments for `qemu-system-x86_64` when booting a raw/kernel image.
+pub fn build_qemu_args(cfg: &InstanceConfig, disk: &Path, whpx_available: bool) -> Vec<String> {
+    let mut args = vec![
+        "-m".to_string(),
+        format!("{}M", cfg.ram_mb),
+        "-smp".to_string(),
+        cfg.cpus.to_string(),
+        "-drive".to_string(),
+        format!("file={},format=raw,if=virtio,discard=unmap", disk.display()),
+        "-netdev".to_string(),
+        format!("user,id=net0,hostfwd=tcp::{}-:5555", cfg.adb_port),
+        "-device".to_string(),
+        "virtio-net-pci,netdev=net0".to_string(),
+        "-no-reboot".to_string(),
+    ];
+    if cfg.headless {
+        args.push("-display".to_string());
+        args.push("none".to_string());
+    }
+    if whpx_available {
+        #[cfg(windows)]
+        args.extend(["-accel".to_string(), "whpx".to_string()]);
+        #[cfg(target_os = "linux")]
+        args.extend(["-accel".to_string(), "kvm".to_string()]);
+    } else {
+        args.extend(["-accel".to_string(), "tcg,thread=multi".to_string()]);
+    }
+    args
+}
+
+fn require_adb(sdk: &SdkInfo) -> Result<&Path> {
+    sdk.adb.as_deref().ok_or_else(|| {
+        Error::NotFound(
+            "adb not found (set ANDROID_HOME or install Android platform-tools)".into(),
+        )
+    })
+}
+
+fn find_sdk_root() -> Option<PathBuf> {
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(val) = env::var_os(var) {
+            let p = PathBuf::from(val);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("Android").join("Sdk");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let fallback = PathBuf::from(r"C:\Android\Sdk");
+        if fallback.is_dir() {
+            return Some(fallback);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            let p = PathBuf::from(home).join("Android").join("Sdk");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn list_subdirs(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Preset;
+
+    #[test]
+    fn parses_adb_devices_output() {
+        let raw = "\
+* daemon not running; starting now at tcp:5037
+List of devices attached
+emulator-5554\tdevice product:sdk_gphone64 model:Pixel_8
+R58N123ABC\toffline transport_id:2
+";
+        let list = parse_adb_devices(raw);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].serial, "emulator-5554");
+        assert_eq!(list[0].state, "device");
+        assert_eq!(list[1].serial, "R58N123ABC");
+        assert_eq!(list[1].state, "offline");
+    }
+
+    #[test]
+    fn builds_lean_emulator_flags() {
+        let mut cfg = InstanceConfig::from_preset("lite", Preset::UltraLight, 0);
+        cfg.headless = true;
+        cfg.gpu = GpuMode::Software;
+        let args = build_emulator_args(&cfg, "lite");
+        assert!(args.contains(&"-no-boot-anim".to_string()));
+        assert!(args.contains(&"-no-window".to_string()));
+        assert!(args.contains(&"swiftshader_indirect".to_string()));
+        assert!(args.contains(&"512".to_string()));
+    }
+}

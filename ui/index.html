@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>droidlet — Ultra-Light Android Runner</title>
+  <style>
+    /* Tokens from dickwu/apple-design-skill (references/tokens.md) */
+    :root {
+      --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --accent: #007aff;
+      --accent-fill: #0071ec;
+      --accent-text: #0062ce;
+      --red-fill: #de332a;
+      --red: #ff3b30;
+      --orange: #ff9500;
+      --orange-text: #9e4e00;
+      --green: #34c759;
+      --green-text: #007329;
+      --gray: #8e8e93;
+
+      --label: #000000;
+      --label-2: rgba(60, 60, 67, 0.73);
+      --placeholder: rgba(60, 60, 67, 0.76);
+      --label-3: rgba(60, 60, 67, 0.3);
+      --label-4: rgba(60, 60, 67, 0.18);
+      --separator: rgba(60, 60, 67, 0.29);
+
+      --bg: #ffffff;
+      --bg-2: #f2f2f7;
+      --bg-cell: #ffffff;
+      --bg-grouped: #f2f2f7;
+      --bg-elevated: #f2f2f7;
+      --fill: rgba(120, 120, 128, 0.2);
+      --fill-2: rgba(120, 120, 128, 0.12);
+      --segment-track: rgba(118, 118, 128, 0.12);
+      --segment-selected: #ffffff;
+
+      --glass-bg: rgba(255, 255, 255, 0.55);
+      --glass-border: rgba(255, 255, 255, 0.6);
+      --glass-highlight: rgba(255, 255, 255, 0.7);
+
+      --radius-sm: 10px;
+      --radius-md: 14px;
+      --radius-lg: 22px;
+      --ease: cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --accent: #0a84ff;
+        --accent-fill: #0974df;
+        --accent-text: #3f9eff;
+        --red-fill: #d83b31;
+        --red: #ff453a;
+        --orange: #ff9f0a;
+        --orange-text: #ffb340;
+        --green: #30d158;
+        --green-text: #4adf6d;
+
+        --label: #ffffff;
+        --label-2: rgba(235, 235, 245, 0.6);
+        --placeholder: rgba(235, 235, 245, 0.6);
+        --label-3: rgba(235, 235, 245, 0.3);
+        --label-4: rgba(235, 235, 245, 0.16);
+        --separator: rgba(84, 84, 88, 0.6);
+
+        --bg: #000000;
+        --bg-2: #1c1c1e;
+        --bg-cell: #1c1c1e;
+        --bg-grouped: #000000;
+        --bg-elevated: #1c1c1e;
+        --fill: rgba(120, 120, 128, 0.36);
+        --fill-2: rgba(120, 120, 128, 0.24);
+        --segment-track: rgba(118, 118, 128, 0.24);
+        --segment-selected: #636366;
+
+        --glass-bg: rgba(30, 30, 32, 0.55);
+        --glass-border: rgba(255, 255, 255, 0.12);
+        --glass-highlight: rgba(255, 255, 255, 0.12);
+      }
+    }
+
+    @media (prefers-contrast: more) {
+      :root {
+        --label-2: rgba(60, 60, 67, 0.8);
+        --label-3: rgba(60, 60, 67, 0.7);
+        --separator: rgba(60, 60, 67, 0.7);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --label-2: rgba(235, 235, 245, 0.8);
+          --label-3: rgba(235, 235, 245, 0.7);
+          --separator: rgba(235, 235, 245, 0.5);
+        }
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-grouped);
+      color: var(--label);
+      font-family: var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100%;
+    }
+
+    .app {
+      display: grid;
+      grid-template-columns: 1fr;
+      min-height: 100vh;
+    }
+
+    @media (min-width: 900px) {
+      .app {
+        grid-template-columns: 240px 1fr;
+      }
+    }
+
+    /* Functional layer: sidebar */
+    .sidebar {
+      display: none;
+      flex-direction: column;
+      gap: 20px;
+      padding: 20px 16px;
+      background: var(--bg-elevated);
+      border-right: 1px solid var(--separator);
+    }
+
+    @media (min-width: 900px) {
+      .sidebar { display: flex; }
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 4px;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--accent-fill);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 1.125rem;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 1.0625rem;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    .brand-sub {
+      font-size: 0.75rem;
+      color: var(--label-2);
+      letter-spacing: 0.01em;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 44px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: var(--radius-md);
+      background: transparent;
+      color: var(--label);
+      font: inherit;
+      font-size: 0.9375rem;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.3s var(--ease), color 0.3s var(--ease);
+    }
+
+    .nav-btn:hover { background: var(--fill-2); }
+    .nav-btn[aria-current="page"] {
+      background: var(--fill-2);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .nav-btn .count {
+      margin-left: auto;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--label-2);
+    }
+
+    .nav-btn[aria-current="page"] .count { color: var(--accent-text); }
+
+    .host-pill-wrap {
+      margin-top: auto;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-cell);
+      border: 1px solid var(--separator);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: var(--green-text);
+    }
+
+    .status-pill.warn { color: var(--orange-text); }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--green);
+      flex-shrink: 0;
+    }
+    .status-pill.warn .dot { background: var(--orange); }
+
+    .host-meta {
+      margin-top: 6px;
+      font-size: 0.75rem;
+      color: var(--label-2);
+    }
+
+    /* Main content column */
+    .main {
+      padding: 20px 16px 96px;
+      max-width: 860px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (min-width: 900px) {
+      .main { padding: 28px 32px 48px; }
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 2.125rem;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .section-label {
+      margin: 24px 0 8px 16px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      text-transform: uppercase;
+      color: var(--label-2);
+    }
+
+    /* Content layer: solid inset grouped cards (never glass) */
+    .card {
+      background: var(--bg-cell);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      border: 1px solid var(--separator);
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 16px;
+      min-height: 52px;
+      position: relative;
+    }
+
+    .row + .row::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 16px;
+      right: 16px;
+      height: 1px;
+      background: var(--separator);
+    }
+
+    .row-title {
+      font-size: 1.0625rem;
+      line-height: 1.3;
+      color: var(--label);
+    }
+
+    .row-sub {
+      font-size: 0.8125rem;
+      line-height: 1.38;
+      color: var(--label-2);
+      margin-top: 2px;
+    }
+
+    .row-val {
+      font-size: 0.9375rem;
+      color: var(--label-2);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .row-val.accent { color: var(--accent-text); font-weight: 600; }
+    .row-val.ok { color: var(--green-text); font-weight: 600; }
+    .row-val.warn { color: var(--orange-text); font-weight: 600; }
+
+    /* Buttons (Apple HIG: prominent uses --accent-fill, destructive uses --red-fill) */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 999px;
+      font: inherit;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
+    }
+
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--accent-fill); color: #ffffff; }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-tinted { background: var(--fill-2); color: var(--accent-text); }
+    .btn-tinted:hover { opacity: 0.85; }
+    .btn-destructive { background: var(--red-fill); color: #ffffff; min-height: 44px; padding: 0 14px; font-size: 0.8125rem; }
+    .btn-destructive:hover { opacity: 0.9; }
+
+    /* Segmented control */
+    .segmented {
+      display: inline-grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      gap: 2px;
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: var(--segment-track);
+      width: 100%;
+    }
+
+    .segmented button {
+      min-height: 38px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--label);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.3s var(--ease);
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--segment-selected);
+      font-weight: 600;
+    }
+
+    .pad-card { padding: 16px; }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      color: var(--label-2);
+    }
+
+    /* Keyboard focus ring (web-build.md) */
+    :focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 8px;
+    }
+
+    /* Functional layer: floating Liquid Glass bottom tab bar on compact widths */
+    .tabbar {
+      position: fixed;
+      left: 16px;
+      right: 16px;
+      bottom: 16px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 6px;
+      border-radius: 999px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 var(--glass-highlight);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+    }
+
+    @media (min-width: 900px) {
+      .tabbar { display: none; }
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      .tabbar {
+        background: var(--bg-elevated);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+    }
+
+    .tabbar button {
+      min-height: 44px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--label-2);
+      font: inherit;
+      font-size: 0.75rem;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      cursor: pointer;
+    }
+
+    .tabbar button[aria-current="page"] {
+      background: var(--fill-2);
+      color: var(--accent-text);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%) translateY(12px);
+      background: var(--label);
+      color: var(--bg);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s var(--ease), transform 0.3s var(--ease);
+      z-index: 20;
+    }
+
+    @media (min-width: 900px) {
+      .toast { bottom: 24px; }
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
+
+    .icon {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">d</div>
+        <div>
+          <div class="brand-title">droidlet</div>
+          <div class="brand-sub">v0.1.0 · Pure Rust</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Sections">
+        <button class="nav-btn" data-tab="overview" aria-current="page">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+          Overview
+        </button>
+        <button class="nav-btn" data-tab="instances">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+          Instances
+          <span class="count" id="nav-count-instances">1</span>
+        </button>
+        <button class="nav-btn" data-tab="devices">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M8.5 16a6 6 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg>
+          Devices
+          <span class="count" id="nav-count-devices">0</span>
+        </button>
+        <button class="nav-btn" data-tab="keymaps">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="3"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
+          Keymaps
+        </button>
+      </nav>
+
+      <div class="host-pill-wrap">
+        <div class="status-pill">
+          <span class="dot" aria-hidden="true"></span>
+          WHPX Ready
+        </div>
+        <div class="host-meta">432 KiB binary · zero external crates</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- Overview -->
+      <section data-panel="overview">
+        <div class="header">
+          <h1>Overview</h1>
+          <button class="btn btn-primary" id="btn-diagnostics">Run Diagnostics</button>
+        </div>
+
+        <div class="section-label">Host &amp; Hypervisor</div>
+        <div class="card">
+          <div class="row">
+            <div class="row-title">Platform</div>
+            <div class="row-val">windows / x86_64 (4 threads)</div>
+          </div>
+          <div class="row">
+            <div class="row-title">Memory</div>
+            <div class="row-val">3,995 MiB total</div>
+          </div>
+          <div class="row">
+            <div class="row-title">Hypervisor</div>
+            <div class="row-val ok">
+              <span class="status-pill"><span class="dot" aria-hidden="true"></span>WHPX Ready</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-title">Recommended Profile</div>
+            <div class="row-val accent">ultra-light</div>
+          </div>
+        </div>
+
+        <div class="section-label">Preset Tuner</div>
+        <div class="card pad-card">
+          <div class="segmented" role="group" aria-label="Resource preset">
+            <button type="button" data-preset="ultra-light" aria-pressed="true">Ultra-Light</button>
+            <button type="button" data-preset="dev" aria-pressed="false">Dev</button>
+            <button type="button" data-preset="balanced" aria-pressed="false">Balanced</button>
+          </div>
+          <div class="row-sub" style="margin-top: 12px;" id="preset-summary">
+            512 MiB RAM · 1 vCPU · 1 GiB sparse disk · 540×960 @ 240 dpi
+          </div>
+        </div>
+
+        <div class="section-label">Android SDK</div>
+        <div class="card">
+          <div class="row">
+            <div class="row-title">ADB Bridge</div>
+            <div class="row-val ok">Installed (v36.0.0)</div>
+          </div>
+          <div class="row">
+            <div class="row-title">Guest Runner</div>
+            <div class="row-val">Planned in v0.2 (Native VMM)</div>
+          </div>
+          <div class="row">
+            <div class="row-title">CLI Command</div>
+            <div class="row-val mono">droidlet doctor --probe-vm</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Instances -->
+      <section data-panel="instances" hidden>
+        <div class="header">
+          <h1>Instances</h1>
+          <button class="btn btn-primary" id="btn-create">Create Instance</button>
+        </div>
+
+        <div class="section-label">Sparse Profiles</div>
+        <div class="card" id="instances-list"></div>
+      </section>
+
+      <!-- Devices -->
+      <section data-panel="devices" hidden>
+        <div class="header">
+          <h1>Devices</h1>
+          <button class="btn btn-primary" id="btn-refresh-devices">Refresh Devices</button>
+        </div>
+
+        <div class="section-label">Attached ADB Devices</div>
+        <div class="card pad-card" style="text-align:center; padding: 36px 20px;">
+          <div class="row-title" style="font-weight:600;">No devices connected</div>
+          <div class="row-sub" style="margin-top:6px;">
+            Connect an Android phone over USB or Wi-Fi debugging, then run <span class="mono">droidlet devices</span>.
+          </div>
+        </div>
+      </section>
+
+      <!-- Keymaps -->
+      <section data-panel="keymaps" hidden>
+        <div class="header">
+          <h1>Keymaps</h1>
+        </div>
+
+        <div class="section-label">Touch-Mapping Templates</div>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="row-title" style="font-weight:600;">dev-default</div>
+              <div class="row-sub">Escape (Back), F1 (Home), PageUp/Down (Scroll), Enter (Tap)</div>
+            </div>
+            <button class="btn btn-tinted" data-keymap="dev-default">Save Profile</button>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-title" style="font-weight:600;">wasd-lite</div>
+              <div class="row-sub">WASD (Virtual Joystick), Space (Action), Escape (Back)</div>
+            </div>
+            <button class="btn btn-tinted" data-keymap="wasd-lite">Save Profile</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Compact Liquid Glass Tab Bar (controls layer only) -->
+  <nav class="tabbar" aria-label="Bottom navigation">
+    <button data-tab="overview" aria-current="page">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+      Overview
+    </button>
+    <button data-tab="instances">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+      Instances
+    </button>
+    <button data-tab="devices">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M8.5 16a6 6 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg>
+      Devices
+    </button>
+    <button data-tab="keymaps">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="3"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
+      Keymaps
+    </button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const presets = {
+      "ultra-light": "512 MiB RAM · 1 vCPU · 1 GiB sparse disk · 540×960 @ 240 dpi",
+      "dev": "1,024 MiB RAM · 2 vCPU · 2 GiB sparse disk · 720×1280 @ 320 dpi",
+      "balanced": "2,048 MiB RAM · 4 vCPU · 4 GiB sparse disk · 1080×1920 @ 420 dpi"
+    };
+
+    let selectedPreset = "ultra-light";
+    let instances = [
+      { name: "app-1", preset: "ultra-light", ram: 512, cpu: 1, used: "0 B", virtual: "1.00 GiB", port: 5555 }
+    ];
+
+    const toastEl = document.getElementById("toast");
+    let toastTimer;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+    }
+
+    function setTab(tab) {
+      document.querySelectorAll("[data-panel]").forEach(p => {
+        p.hidden = p.dataset.panel !== tab;
+      });
+      document.querySelectorAll("[data-tab]").forEach(b => {
+        if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
+      });
+    }
+
+    document.querySelectorAll("[data-tab]").forEach(btn => {
+      btn.addEventListener("click", () => setTab(btn.dataset.tab));
+    });
+
+    document.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedPreset = btn.dataset.preset;
+        document.querySelectorAll("[data-preset]").forEach(b => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        document.getElementById("preset-summary").textContent = presets[selectedPreset];
+      });
+    });
+
+    function renderInstances() {
+      const list = document.getElementById("instances-list");
+      document.getElementById("nav-count-instances").textContent = String(instances.length);
+      if (instances.length === 0) {
+        list.innerHTML = `<div class="pad-card" style="text-align:center; padding:36px 20px;">
+          <div class="row-title" style="font-weight:600;">No instances yet</div>
+          <div class="row-sub" style="margin-top:6px;">Select Create Instance to provision a sparse low-RAM profile.</div>
+        </div>`;
+        return;
+      }
+      list.innerHTML = instances.map(i => `
+        <div class="row">
+          <div>
+            <div class="row-title" style="font-weight:600;">${i.name}</div>
+            <div class="row-sub">${i.preset} · ${i.ram} MiB RAM · ${i.cpu} vCPU · ${i.used} used / ${i.virtual} virtual · port ${i.port}</div>
+          </div>
+          <button class="btn btn-destructive" data-remove="${i.name}">Remove</button>
+        </div>
+      `).join("");
+      list.querySelectorAll("[data-remove]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const name = btn.dataset.remove;
+          instances = instances.filter(x => x.name !== name);
+          renderInstances();
+          showToast(`Removed instance '${name}'`);
+        });
+      });
+    }
+
+    document.getElementById("btn-create").addEventListener("click", () => {
+      let n = 1;
+      while (instances.some(i => i.name === `app-${n}`)) n++;
+      const ram = selectedPreset === "balanced" ? 2048 : selectedPreset === "dev" ? 1024 : 512;
+      const cpu = selectedPreset === "balanced" ? 4 : selectedPreset === "dev" ? 2 : 1;
+      const virtual = selectedPreset === "balanced" ? "4.00 GiB" : selectedPreset === "dev" ? "2.00 GiB" : "1.00 GiB";
+      instances.push({ name: `app-${n}`, preset: selectedPreset, ram, cpu, used: "0 B", virtual, port: 5555 + (n - 1) * 2 });
+      renderInstances();
+      showToast(`Created 'app-${n}' (${ram} MiB RAM, sparse disk)`);
+    });
+
+    document.getElementById("btn-diagnostics").addEventListener("click", () => {
+      showToast("WHPX partition probe passed (preview)");
+    });
+
+    document.getElementById("btn-refresh-devices").addEventListener("click", () => {
+      showToast("0 adb devices attached (preview)");
+    });
+
+    document.querySelectorAll("[data-keymap]").forEach(btn => {
+      btn.addEventListener("click", () => showToast(`Saved ${btn.dataset.keymap}.json (preview)`));
+    });
+
+    renderInstances();
+  </script>
+</body>
+</html>

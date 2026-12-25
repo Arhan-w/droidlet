@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+.droidlet/
+.DS_Store
+*.zip
+Thumbs.db

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/droidlet-core",
+    "crates/droidlet",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+authors = ["Arhan"]
+repository = "https://github.com/Arhan-w/droidlet"
+homepage = "https://github.com/Arhan-w/droidlet"
+description = "Ultra-lightweight, zero-bloat Android emulator runner and dev toolkit written in pure Rust."
+keywords = ["android", "emulator", "whpx", "kvm", "adb"]
+categories = ["command-line-utilities", "development-tools", "emulators", "virtualization"]
+
+# TailRemote-inspired release profile: tiny static-feeling binary, fast cold start.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

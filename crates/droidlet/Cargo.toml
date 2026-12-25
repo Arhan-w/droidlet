@@ -1,0 +1,16 @@
+[package]
+name = "droidlet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Ultra-lightweight Android emulator runner and dev toolkit CLI."
+
+[[bin]]
+name = "droidlet"
+path = "src/main.rs"
+
+[dependencies]
+droidlet-core = { path = "../droidlet-core" }
